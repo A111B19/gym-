@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Návrh — Personal Training</title>
+  <meta name="description" content="1-on-1 training and custom plans. Book a session with Návrh." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <meta name="theme-color" content="#0b0b0b" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Návrh" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <a href="#/" class="brand">NÁVRH</a>
+    <nav id="nav-links"></nav>
+    <button class="menu-btn" id="menu-btn" aria-label="Menu">☰</button>
+    <a href="#logout" class="top-out" id="top-out" aria-label="Log out" hidden></a>
+  </header>
+  <main id="app"></main>
+  <nav class="tabbar" id="tabbar" aria-label="Main menu"></nav>
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+  <script>if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));</script>
+</body>
+</html>

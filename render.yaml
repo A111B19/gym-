@@ -1,0 +1,30 @@
+# Render "Blueprint": New + → Blueprint → pick this repo. You will be asked for the secret values.
+services:
+  - type: web
+    name: navrh
+    runtime: node
+    plan: starter            # a paid plan is required for the persistent disk below
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz
+    disk:
+      name: data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DB_PATH
+        value: /var/data/data.db
+      - key: CURRENCY
+        value: usd
+      - key: CANCEL_HOURS
+        value: "24"
+      - key: TRAINER_EMAIL
+        sync: false
+      - key: TRAINER_PASSWORD
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
