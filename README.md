@@ -38,6 +38,21 @@ Use the included `Dockerfile`. Mount a volume at `/data` and set the same enviro
 | DB_PATH | Where the database file lives (must be on a persistent disk) |
 | BASE_URL | Public address; detected automatically on Render/Railway |
 
+## Free hosting on Cloudflare (Workers + D1)
+The `cloudflare/` folder is the same app for Cloudflare Workers with a D1 database, which fits Cloudflare's free plan.
+The frontend (`public/`) is shared with the Node version.
+
+    npm install
+    npm run cf:dev          # run locally on http://localhost:8787 (needs --var secrets, see below)
+    npx wrangler d1 create navrh      # once; put the printed database_id into wrangler.jsonc
+    npx wrangler secret put TRAINER_EMAIL
+    npx wrangler secret put TRAINER_PASSWORD     # 10+ characters
+    npx wrangler secret put STRIPE_SECRET_KEY    # real payments (use sk_test_ first)
+    npm run cf:deploy
+
+Without a Stripe key, set the variable `DEMO_PAYMENTS=true` for a test site with a fake checkout (never for real clients).
+Local test run: `npx wrangler dev --var TRAINER_EMAIL:me@x.com TRAINER_PASSWORD:longpassword123 DEMO_PAYMENTS:true`.
+
 ## Install as an app
 Phone: open the site → Share → **Add to Home Screen** (iPhone) or menu → **Install app** (Android).
 Computer (Chrome/Edge): install icon in the address bar.

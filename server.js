@@ -169,6 +169,17 @@ app.post('/api/logout', (req, res) => {
 
 app.get('/api/me', (req, res) => res.json({ user: req.user || null }));
 
+app.post('/api/me/password', auth, (req, res) => {
+  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  const { current, next } = req.body || {};
+  if (!verifyPassword(String(current || ''), u.pass_hash)) return res.status(400).json({ error: 'Your current password is not correct.' });
+  const min = req.user.role === 'trainer' ? 10 : 8;
+  if (String(next || '').length < min) return res.status(400).json({ error: `New password must be at least ${min} characters.` });
+  db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(hashPassword(String(next)), u.id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(u.id, parseCookies(req).sid || '');
+  res.json({ ok: true });
+});
+
 // ---------- public: services & open slots ----------
 app.get('/api/services', (req, res) =>
   res.json(db.prepare('SELECT * FROM services WHERE active = 1 ORDER BY price_cents').all()));

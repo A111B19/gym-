@@ -1,3 +1,7 @@
 node_modules
 .env
 data.db*
+.git
+.wrangler
+dist
+cloudflare/assets.generated.js

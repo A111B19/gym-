@@ -1,0 +1,18 @@
+{
+  // Cloudflare Workers config (used by `npx wrangler dev` / `npx wrangler deploy`)
+  "name": "navrh",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-01-01",
+  "build": { "command": "npm run build:cf:assets" },
+  "d1_databases": [
+    // After `npx wrangler d1 create navrh`, put the printed database_id here.
+    { "binding": "DB", "database_name": "navrh", "database_id": "REPLACE_WITH_YOUR_D1_ID" }
+  ],
+  "vars": {
+    "CURRENCY": "usd",
+    "CANCEL_HOURS": "24"
+  }
+  // Secrets (set with `npx wrangler secret put NAME`):
+  //   TRAINER_EMAIL, TRAINER_PASSWORD, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET
+  // For a test site without Stripe add the variable DEMO_PAYMENTS = "true" (fake checkout, never for real clients).
+}

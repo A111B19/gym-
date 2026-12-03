@@ -221,7 +221,7 @@ function viewLogin() {
         <p class="error"></p>
         <button class="btn" style="width:100%" type="submit">Log in</button>
       </form>
-      <p class="muted" style="text-align:center">New here? <a href="#/register" class="lime">Create an account</a></p>
+      <p class="muted" style="text-align:center">New here? <a href="#/register" class="accent">Create an account</a></p>
     </div>`;
   onSubmit($('#f'), async (d) => { await api('/api/login', { method: 'POST', body: d }); await loadMe(); afterLogin(); });
 }
@@ -238,9 +238,21 @@ function viewRegister() {
         <p class="error"></p>
         <button class="btn" style="width:100%" type="submit">Create account</button>
       </form>
-      <p class="muted" style="text-align:center">Have an account? <a href="#/login" class="lime">Log in</a></p>
+      <p class="muted" style="text-align:center">Have an account? <a href="#/login" class="accent">Log in</a></p>
     </div>`;
   onSubmit($('#f'), async (d) => { await api('/api/register', { method: 'POST', body: d }); await loadMe(); afterLogin(); });
+}
+
+function passwordCard() {
+  return `${sectionTitle('shield', 'Account')}
+    <form class="card" id="pw"><h3 style="margin-bottom:12px">Change password</h3>
+      <div class="row"><div class="field"><label>Current password</label><input name="current" type="password" required autocomplete="current-password"></div>
+        <div class="field"><label>New password</label><input name="next" type="password" minlength="8" required autocomplete="new-password"></div></div>
+      <p class="error"></p><button class="btn sm" type="submit">Update password</button></form>`;
+}
+function bindPasswordCard() {
+  const f = $('#pw'); if (!f) return;
+  onSubmit(f, async (d) => { await api('/api/me/password', { method: 'POST', body: d }); f.reset(); toast('Password updated.'); });
 }
 
 // ---------- client ----------
@@ -281,7 +293,7 @@ async function viewBook(params) {
     $$('.slot').forEach((el) => el.classList.toggle('selected', Number(el.dataset.id) === slot));
     const s = services.find((x) => x.id === svc), t = slots.find((x) => x.id === slot);
     $('#bar').hidden = !(s && t);
-    if (s && t) $('#summary').innerHTML = `<b>${esc(s.name)}</b> · ${fmtFull(t.starts_at)}<br><span class="lime" style="font-weight:700">${money(s.price_cents)}</span>`;
+    if (s && t) $('#summary').innerHTML = `<b>${esc(s.name)}</b> · ${fmtFull(t.starts_at)}<br><span class="accent" style="font-weight:700">${money(s.price_cents)}</span>`;
   };
   app.onclick = (e) => {
     const c = e.target.closest('.service-pick'); if (c) { svc = Number(c.dataset.id); update(); }
@@ -358,7 +370,7 @@ async function viewClientHome() {
           <a class="btn sm ghost" href="#/bookings">Manage</a></div>`
         : `<div class="next-card none"><small>Next session</small><span class="muted">Nothing booked yet.</span>
           <a class="btn sm" href="#/book">Book now</a></div>`}
-      <div class="hours-row"><span class="row-ico lime-bg">${icon('shield')}</span>
+      <div class="hours-row"><span class="row-ico accent-bg">${icon('shield')}</span>
         <span class="row-txt"><b>${st.o ? `${st.o} – ${st.c}` : 'Closed today'}</b><small>${dayNames[today]}</small></span>
         <span class="pill ${st.open ? 'on' : 'off'}">${st.open ? 'OPEN' : 'CLOSED'}</span></div>
       <details class="nav-row"><summary><span class="row-ico">${icon('clock')}</span>
@@ -367,7 +379,7 @@ async function viewClientHome() {
           <span>${dayNames[d]}</span><span>${HOURS[d] ? HOURS[d].join(' – ') : 'Closed'}</span></div>`).join('')}</div></details>
       <details class="nav-row"><summary><span class="row-ico">${icon('tag')}</span>
         <span class="row-txt"><b>Prices</b><small>Sessions & pricing</small></span>${icon('chevron', 'chev')}</summary>
-        <div class="hours-list">${services.map((s) => `<div><span>${esc(s.name)} · ${s.duration_min} min</span><span class="lime">${money(s.price_cents)}</span></div>`).join('')}</div></details>
+        <div class="hours-list">${services.map((s) => `<div><span>${esc(s.name)} · ${s.duration_min} min</span><span class="accent">${money(s.price_cents)}</span></div>`).join('')}</div></details>
     </div>
     </section><section>
     ${sectionTitle('dumbbell', 'Training')}
@@ -377,7 +389,9 @@ async function viewClientHome() {
       ${navRow('chat', 'Contact coach', 'Questions? Send a message', 'mailto:coach@coachalex.com')}
     </div>
     </section></div>
+    ${passwordCard()}
     </div>`;
+  bindPasswordCard();
 }
 
 async function viewMyBookings(params) {
@@ -460,12 +474,14 @@ async function viewAdmin() {
       <div class="stat">${o.upcoming}<small>Upcoming sessions</small></div>
       <div class="stat">${o.openSlots}<small>Open slots</small></div>
       <div class="stat">${o.clients}<small>Clients</small></div>
-      <div class="stat lime">${money(o.revenue30)}<small>Paid last 30 days</small></div>
+      <div class="stat accent">${money(o.revenue30)}<small>Paid last 30 days</small></div>
     </div>
     <div class="card section">
       <div class="tabs"><button class="tab active" data-scope="upcoming">Upcoming</button><button class="tab" data-scope="past">Past</button></div>
       <div id="blist"></div>
-    </div>`;
+    </div>
+    ${passwordCard()}`;
+  bindPasswordCard();
   const draw = (rows) => {
     $('#blist').innerHTML = rows.length ? rows.map((b) => `
       <div class="list-item"><div><h3>${esc(b.client_name)} · ${esc(b.service_name)}</h3>
