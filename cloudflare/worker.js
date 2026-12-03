@@ -1,9 +1,8 @@
 // Návrh on Cloudflare Workers + D1 (free tier friendly).
-// Same API as the Node/Express version (server.js), so the frontend in /public works unchanged.
+// Booking system: clients book sessions (paid at the gym), the admin manages schedule, clients and workout plans.
 import { ASSETS } from './assets.generated.js';
 
 const enc = new TextEncoder();
-const HOLD_MINUTES = 35; // unpaid bookings hold the slot this long (Stripe checkout expires at 31 min)
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers } });
@@ -81,61 +80,12 @@ function ensureInit(env) {
   return ready;
 }
 
-// ---------- Stripe (plain REST, no SDK) ----------
-function flatten(obj, prefix = '', out = []) {
-  for (const [k, v] of Object.entries(obj)) {
-    const key = prefix ? `${prefix}[${k}]` : k;
-    if (v && typeof v === 'object') flatten(v, key, out);
-    else if (v !== undefined && v !== null) out.push([key, String(v)]);
-  }
-  return out;
-}
-async function stripe(env, method, path, params) {
-  const form = params ? new URLSearchParams(flatten(params)) : null;
-  const r = await fetch('https://api.stripe.com/v1' + path, {
-    method,
-    headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
-    body: form || undefined,
-  });
-  const data = await r.json();
-  if (!r.ok) throw new Error((data.error && data.error.message) || 'Stripe error');
-  return data;
-}
-async function verifyStripeSignature(raw, header, secret) {
-  const parts = Object.fromEntries(String(header || '').split(',').map((p) => p.split('=')));
-  if (!parts.t || !parts.v1) return false;
-  if (Math.abs(Date.now() / 1000 - Number(parts.t)) > 300) return false;
-  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const sig = hex(await crypto.subtle.sign('HMAC', key, enc.encode(`${parts.t}.${raw}`)));
-  if (sig.length !== parts.v1.length) return false;
-  let diff = 0;
-  for (let i = 0; i < sig.length; i++) diff |= sig.charCodeAt(i) ^ parts.v1.charCodeAt(i);
-  return diff === 0;
-}
-
 // ---------- helpers ----------
 const cfg = (env) => ({
   currency: (env.CURRENCY || 'usd').toLowerCase(),
   cancelHours: Number(env.CANCEL_HOURS || 24),
-  live: !!env.STRIPE_SECRET_KEY,
-  demoOk: env.DEMO_PAYMENTS === 'true',
 });
 
-async function expireStaleHolds(env) {
-  const cutoff = new Date(Date.now() - HOLD_MINUTES * 60000).toISOString().replace('T', ' ').slice(0, 19);
-  await env.DB.prepare(`UPDATE bookings SET status='expired', updated_at=datetime('now')
-    WHERE status='pending' AND payment_status='unpaid' AND created_at < ?`).bind(cutoff).run();
-}
-async function markPaid(env, bookingId, sessionId, paymentIntent) {
-  await env.DB.prepare(`UPDATE bookings SET status='confirmed', payment_status='paid',
-      stripe_session_id=COALESCE(?, stripe_session_id), stripe_payment_intent=COALESCE(?, stripe_payment_intent), updated_at=datetime('now')
-    WHERE id = ? AND payment_status != 'paid'`).bind(sessionId || null, paymentIntent || null, bookingId).run();
-}
-async function refundIfPaid(env, b) {
-  if (b.payment_status !== 'paid') return 'unpaid';
-  if (cfg(env).live && b.stripe_payment_intent) await stripe(env, 'POST', '/refunds', { payment_intent: b.stripe_payment_intent });
-  return 'refunded';
-}
 function parseCookies(request) {
   const out = {};
   (request.headers.get('cookie') || '').split(';').forEach((p) => {
@@ -181,7 +131,7 @@ const routes = [];
 const route = (method, pattern, guard, handler) => routes.push({ method, re: new RegExp(`^${pattern}$`), guard, handler });
 const AUTH = 'auth', TRAINER = 'trainer';
 
-route('GET', '/api/config', null, async ({ env }) => { const c = cfg(env); return json({ stripe: c.live, currency: c.currency, cancelHours: c.cancelHours }); });
+route('GET', '/api/config', null, async ({ env }) => { const c = cfg(env); return json({ currency: c.currency, cancelHours: c.cancelHours }); });
 
 route('POST', '/api/register', null, async ({ env, request, body }) => {
   if (await isBlocked(env, request)) return fail(429, 'Too many attempts. Try again in a few minutes.');
@@ -230,85 +180,41 @@ route('POST', '/api/me/password', AUTH, async ({ env, request, user, body }) => 
   return json({ ok: true });
 });
 
+route('POST', '/api/me/email', AUTH, async ({ env, user, body }) => {
+  const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
+  if (!(await verifyPassword(String(body.current || ''), u.pass_hash))) return fail(400, 'Your current password is not correct.');
+  const email = String(body.email || '').trim();
+  if (!/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Enter a valid email.');
+  if (await env.DB.prepare('SELECT id FROM users WHERE email = ? AND id != ?').bind(email, user.id).first())
+    return fail(409, 'That email is already used by another account.');
+  await env.DB.prepare('UPDATE users SET email = ? WHERE id = ?').bind(email, user.id).run();
+  return json({ ok: true });
+});
+
 route('GET', '/api/services', null, async ({ env }) =>
   json((await env.DB.prepare('SELECT * FROM services WHERE active = 1 ORDER BY price_cents').all()).results));
 
 route('GET', '/api/slots/open', null, async ({ env }) => {
-  await expireStaleHolds(env);
   const rows = await env.DB.prepare(`SELECT s.* FROM slots s WHERE s.starts_at > ? AND NOT EXISTS (
       SELECT 1 FROM bookings b WHERE b.slot_id = s.id AND b.status IN ${ACTIVE}) ORDER BY s.starts_at LIMIT 300`).bind(iso(new Date())).all();
   return json(rows.results);
 });
 
-route('POST', '/api/bookings', AUTH, async ({ env, request, user, body }) => {
-  const c = cfg(env);
-  if (!c.live && !c.demoOk) return fail(503, 'Online payments are not set up yet. Please try again later.');
-  await expireStaleHolds(env);
+route('POST', '/api/bookings', AUTH, async ({ env, user, body }) => {
   const slotId = Number(body.slot_id), serviceId = Number(body.service_id);
   const slot = await env.DB.prepare('SELECT * FROM slots WHERE id = ?').bind(slotId).first();
   const service = await env.DB.prepare('SELECT * FROM services WHERE id = ? AND active = 1').bind(serviceId).first();
   if (!slot || !service) return fail(400, 'Pick a valid time and session type.');
   if (new Date(slot.starts_at) <= new Date()) return fail(400, 'That time has already passed.');
-
-  let bookingId;
   try {
-    const r = await env.DB.prepare('INSERT INTO bookings (user_id, slot_id, service_id, amount_cents) VALUES (?, ?, ?, ?)')
-      .bind(user.id, slotId, serviceId, service.price_cents).run();
-    bookingId = r.meta.last_row_id;
+    // payment happens at the gym, so a booking is confirmed straight away
+    const r = await env.DB.prepare(`INSERT INTO bookings (user_id, slot_id, service_id, amount_cents, status, payment_status)
+      VALUES (?, ?, ?, ?, 'confirmed', 'at_gym')`).bind(user.id, slotId, serviceId, service.price_cents).run();
+    return json({ ok: true, id: r.meta.last_row_id });
   } catch (e) {
     if (/UNIQUE/i.test(String(e.message))) return fail(409, 'Sorry, that slot was just taken.');
     throw e;
   }
-  if (!c.live) return json({ url: `/#/pay/${bookingId}` }); // demo checkout
-
-  try {
-    const origin = new URL(request.url).origin;
-    const session = await stripe(env, 'POST', '/checkout/sessions', {
-      mode: 'payment',
-      customer_email: user.email,
-      line_items: [{ quantity: 1, price_data: { currency: c.currency, unit_amount: service.price_cents,
-        product_data: { name: service.name, description: new Date(slot.starts_at).toUTCString() } } }],
-      metadata: { booking_id: bookingId },
-      expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
-      success_url: `${origin}/api/stripe/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${origin}/#/book?cancelled=1`,
-    });
-    await env.DB.prepare('UPDATE bookings SET stripe_session_id = ? WHERE id = ?').bind(session.id, bookingId).run();
-    return json({ url: session.url });
-  } catch (e) {
-    await env.DB.prepare("UPDATE bookings SET status='expired' WHERE id = ?").bind(bookingId).run();
-    throw e;
-  }
-});
-
-route('GET', '/api/stripe/success', null, async ({ env, url }) => {
-  if (!cfg(env).live) return Response.redirect(url.origin + '/', 302);
-  const s = await stripe(env, 'GET', `/checkout/sessions/${encodeURIComponent(url.searchParams.get('session_id') || '')}`);
-  if (s.payment_status === 'paid') await markPaid(env, Number(s.metadata.booking_id), s.id, s.payment_intent);
-  return Response.redirect(url.origin + '/#/bookings?paid=1', 302);
-});
-
-route('POST', '/api/stripe/webhook', null, async ({ env, request }) => {
-  if (!cfg(env).live) return new Response(null, { status: 400 });
-  const raw = await request.text();
-  if (env.STRIPE_WEBHOOK_SECRET && !(await verifyStripeSignature(raw, request.headers.get('stripe-signature'), env.STRIPE_WEBHOOK_SECRET)))
-    return new Response('Bad signature', { status: 400 });
-  const event = JSON.parse(raw);
-  if (event.type === 'checkout.session.completed' && event.data.object.payment_status === 'paid') {
-    const s = event.data.object;
-    await markPaid(env, Number(s.metadata.booking_id), s.id, s.payment_intent);
-  }
-  return json({ received: true });
-}, true);
-
-route('POST', '/api/bookings/(\\d+)/demo-pay', AUTH, async ({ env, user, params }) => {
-  const c = cfg(env);
-  if (c.live) return fail(400, 'Demo payments are disabled when Stripe is configured.');
-  if (!c.demoOk) return fail(503, 'Online payments are not set up yet.');
-  const b = await env.DB.prepare('SELECT * FROM bookings WHERE id = ? AND user_id = ?').bind(Number(params[0]), user.id).first();
-  if (!b || b.status !== 'pending') return fail(400, 'This booking can no longer be paid.');
-  await markPaid(env, b.id, 'demo', null);
-  return json({ ok: true });
 });
 
 route('GET', '/api/bookings/(\\d+)', AUTH, async ({ env, user, params }) => {
@@ -318,7 +224,6 @@ route('GET', '/api/bookings/(\\d+)', AUTH, async ({ env, user, params }) => {
 });
 
 route('GET', '/api/my/bookings', AUTH, async ({ env, user }) => {
-  await expireStaleHolds(env);
   return json((await env.DB.prepare(`${BOOKING_SELECT} WHERE b.user_id = ? AND b.status != 'expired' ORDER BY s.starts_at DESC`).bind(user.id).all()).results);
 });
 
@@ -329,12 +234,11 @@ route('POST', '/api/bookings/(\\d+)/cancel', AUTH, async ({ env, user, params })
   if (!['pending', 'confirmed'].includes(b.status)) return fail(400, 'Booking is already cancelled.');
   const hoursLeft = (new Date(b.starts_at) - new Date()) / 3600000;
   const hours = cfg(env).cancelHours;
-  if (!isTrainer && b.payment_status === 'paid' && hoursLeft < hours)
+  if (!isTrainer && hoursLeft < hours)
     return fail(400, `Online cancellation closes ${hours}h before the session. Please message your coach.`);
-  const pay = await refundIfPaid(env, b);
-  await env.DB.prepare(`UPDATE bookings SET status='cancelled', payment_status=?, cancelled_by=?, updated_at=datetime('now') WHERE id = ?`)
-    .bind(pay, isTrainer ? 'trainer' : 'client', b.id).run();
-  return json({ ok: true, refunded: pay === 'refunded' });
+  await env.DB.prepare(`UPDATE bookings SET status='cancelled', cancelled_by=?, updated_at=datetime('now') WHERE id = ?`)
+    .bind(isTrainer ? 'trainer' : 'client', b.id).run();
+  return json({ ok: true });
 });
 
 route('GET', '/api/my/plan', AUTH, async ({ env, user }) => {
@@ -344,25 +248,22 @@ route('GET', '/api/my/plan', AUTH, async ({ env, user }) => {
 
 // ----- trainer -----
 route('GET', '/api/admin/overview', TRAINER, async ({ env }) => {
-  await expireStaleHolds(env);
   const t = iso(new Date());
   const one = async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).first()).n;
   return json({
     upcoming: await one(`SELECT COUNT(*) n FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.status='confirmed' AND s.starts_at > ?`, t),
     clients: await one(`SELECT COUNT(*) n FROM users WHERE role='client'`),
     openSlots: await one(`SELECT COUNT(*) n FROM slots s WHERE s.starts_at > ? AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status IN ${ACTIVE})`, t),
-    revenue30: await one(`SELECT COALESCE(SUM(amount_cents),0) n FROM bookings WHERE payment_status='paid' AND created_at > datetime('now','-30 days')`),
+    week: await one(`SELECT COUNT(*) n FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.status='confirmed' AND s.starts_at > ? AND s.starts_at <= ?`, t, iso(Date.now() + 7 * 864e5)),
   });
 });
 
 route('GET', '/api/admin/bookings', TRAINER, async ({ env, url }) => {
-  await expireStaleHolds(env);
   const scope = url.searchParams.get('scope') === 'past' ? 's.starts_at <= ? ORDER BY s.starts_at DESC' : 's.starts_at > ? ORDER BY s.starts_at';
   return json((await env.DB.prepare(`${BOOKING_SELECT} WHERE b.status != 'expired' AND ${scope} LIMIT 300`).bind(iso(new Date())).all()).results);
 });
 
 route('GET', '/api/admin/slots', TRAINER, async ({ env }) => {
-  await expireStaleHolds(env);
   return json((await env.DB.prepare(`SELECT s.*, (SELECT u.name FROM bookings b JOIN users u ON u.id=b.user_id
       WHERE b.slot_id=s.id AND b.status IN ${ACTIVE} LIMIT 1) AS booked_by
     FROM slots s WHERE s.starts_at > ? ORDER BY s.starts_at LIMIT 500`).bind(iso(new Date())).all()).results);
@@ -480,7 +381,7 @@ export default {
         if (r.guard === AUTH && !user) return secure(fail(401, 'Please log in.'));
         if (r.guard === TRAINER && !(user && user.role === 'trainer')) return secure(fail(user ? 403 : 401, user ? 'Trainer only.' : 'Please log in.'));
         const hasBody = request.method === 'POST' || request.method === 'PUT';
-        const body = hasBody && !url.pathname.endsWith('/webhook') ? await request.json().catch(() => ({})) : {};
+        const body = hasBody ? await request.json().catch(() => ({})) : {};
         return secure(await r.handler({ env, request, url, user, body, params: m.slice(1) }));
       }
       return secure(fail(404, 'Not found'));

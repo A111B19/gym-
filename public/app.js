@@ -4,7 +4,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const app = $('#app');
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let ME = null;
-let CONFIG = { currency: 'usd', cancelHours: 24, stripe: false };
+let CONFIG = { currency: 'usd', cancelHours: 24 };
 
 async function api(url, opts = {}) {
   const res = await fetch(url, {
@@ -26,10 +26,9 @@ const fmtDay = (d) => new Date(d).toLocaleDateString(undefined, { weekday: 'long
 const fmtTime = (d) => new Date(d).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 const fmtFull = (d) => `${fmtDay(d)} · ${fmtTime(d)}`;
 const statusBadge = (b) => {
-  if (b.status === 'cancelled') return `<span class="badge bad">Cancelled${b.payment_status === 'refunded' ? ' · refunded' : ''}</span>`;
-  if (b.status === 'pending') return `<span class="badge warn">Awaiting payment</span>`;
+  if (b.status === 'cancelled') return `<span class="badge bad">Cancelled${b.cancelled_by === 'trainer' ? ' by coach' : ''}</span>`;
   if (new Date(b.ends_at) < new Date()) return `<span class="badge">Completed</span>`;
-  return `<span class="badge ok">Confirmed · paid</span>`;
+  return `<span class="badge ok">Booked</span>`;
 };
 function onSubmit(form, fn) {
   form.addEventListener('submit', async (e) => {
@@ -92,7 +91,7 @@ function renderTabbar() {
     bar.innerHTML = `<a href="#/" class="side-brand">NÁVRH</a><span class="bubble"></span>` + tabs.map(([h, ic, t]) =>
       `<a href="${h}" class="tab-item">${icon(ic)}<span>${t}</span></a>`).join('') +
       (ME ? `<div class="side-foot"><span class="row-ico">${esc(ME.name.trim()[0] || '?').toUpperCase()}</span>
-        <span class="row-txt"><b>${esc(ME.name)}</b><small>${ME.role === 'trainer' ? 'Trainer' : 'Member'}</small></span>
+        <span class="row-txt"><b>${esc(ME.name)}</b><small>${ME.role === 'trainer' ? 'Admin' : 'Member'}</small></span>
         <a href="#logout" class="side-out" title="Log out" aria-label="Log out">${icon('logout')}</a></div>` : '');
   }
   const path = (location.hash || '#/').split('?')[0];
@@ -101,7 +100,6 @@ function renderTabbar() {
   tabs.forEach(([h], i) => {
     if ((path === h || (h !== '#/' && path.startsWith(h + '/'))) && h.length > best) { idx = i; best = h.length; }
   });
-  if (path.startsWith('#/pay/')) idx = tabs.findIndex((t) => t[0] === '#/book');
   $$('.tab-item', bar).forEach((a, i) => a.classList.toggle('active', i === idx));
   const bubble = $('.bubble', bar);
   bubble.hidden = idx < 0;
@@ -140,7 +138,7 @@ const routes = [
   [/^\/$/, viewHome], [/^\/programs$/, () => viewHome('programs')], [/^\/results$/, () => viewHome('results')],
   [/^\/contact$/, () => viewHome('contact')],
   [/^\/login$/, viewLogin], [/^\/register$/, viewRegister],
-  [/^\/home$/, viewClientHome, 'client'], [/^\/book$/, viewBook, 'client'], [/^\/pay\/(\d+)$/, viewPay, 'client'],
+  [/^\/home$/, viewClientHome, 'client'], [/^\/book$/, viewBook, 'client'],
   [/^\/bookings$/, viewMyBookings, 'client'], [/^\/plan$/, viewMyPlan, 'client'],
   [/^\/admin$/, viewAdmin, 'trainer'], [/^\/admin\/schedule$/, viewSchedule, 'trainer'],
   [/^\/admin\/clients$/, viewClients, 'trainer'], [/^\/admin\/clients\/(\d+)$/, viewPlanEditor, 'trainer'],
@@ -245,14 +243,21 @@ function viewRegister() {
 
 function passwordCard() {
   return `${sectionTitle('shield', 'Account')}
-    <form class="card" id="pw"><h3 style="margin-bottom:12px">Change password</h3>
-      <div class="row"><div class="field"><label>Current password</label><input name="current" type="password" required autocomplete="current-password"></div>
-        <div class="field"><label>New password</label><input name="next" type="password" minlength="8" required autocomplete="new-password"></div></div>
-      <p class="error"></p><button class="btn sm" type="submit">Update password</button></form>`;
+    <div class="grid c2">
+      <form class="card" id="em"><h3 style="margin-bottom:12px">Login email</h3>
+        <div class="field"><label>Email</label><input name="email" type="email" required autocomplete="email" value="${esc(ME.email)}"></div>
+        <div class="field"><label>Current password</label><input name="current" type="password" required autocomplete="current-password"></div>
+        <p class="error"></p><button class="btn sm" type="submit">Update email</button></form>
+      <form class="card" id="pw"><h3 style="margin-bottom:12px">Change password</h3>
+        <div class="field"><label>Current password</label><input name="current" type="password" required autocomplete="current-password"></div>
+        <div class="field"><label>New password</label><input name="next" type="password" minlength="8" required autocomplete="new-password"></div>
+        <p class="error"></p><button class="btn sm" type="submit">Update password</button></form>
+    </div>`;
 }
 function bindPasswordCard() {
-  const f = $('#pw'); if (!f) return;
-  onSubmit(f, async (d) => { await api('/api/me/password', { method: 'POST', body: d }); f.reset(); toast('Password updated.'); });
+  const pw = $('#pw'), em = $('#em');
+  if (pw) onSubmit(pw, async (d) => { await api('/api/me/password', { method: 'POST', body: d }); pw.reset(); toast('Password updated.'); });
+  if (em) onSubmit(em, async (d) => { await api('/api/me/email', { method: 'POST', body: d }); await loadMe(); $('[name=current]', em).value = ''; toast('Email updated.'); });
 }
 
 // ---------- client ----------
@@ -268,11 +273,10 @@ function groupByDay(slots) {
 
 async function viewBook(params) {
   const [services, slots] = await Promise.all([api('/api/services'), api('/api/slots/open')]);
-  if (params?.get('cancelled')) toast('Payment cancelled — your slot was released.', true);
   let svc = services[0]?.id, slot = null;
   const days = groupByDay(slots);
   app.innerHTML = `
-    <div class="page-head"><div><h1>Book a session</h1><p class="muted">Pick a session type, then a time that works for you.</p></div></div>
+    <div class="page-head"><div><h1>Book a session</h1><p class="muted">Pick a session type, then a time that works for you. You pay at the gym.</p></div></div>
     <h3>1. Session type</h3>
     <div class="grid c3" id="svcs">${services.map((s) => `
       <div class="card service-pick" data-id="${s.id}"><h3>${esc(s.name)}</h3>
@@ -286,7 +290,7 @@ async function viewBook(params) {
     </div>
     <div class="card sticky-bar" id="bar" hidden>
       <div id="summary"></div>
-      <button class="btn" id="pay">Continue to payment</button>
+      <button class="btn" id="pay">Book this session</button>
     </div>`;
   const update = () => {
     $$('.service-pick').forEach((el) => el.classList.toggle('selected', Number(el.dataset.id) === svc));
@@ -302,36 +306,11 @@ async function viewBook(params) {
   $('#pay').onclick = async () => {
     $('#pay').disabled = true;
     try {
-      const { url } = await api('/api/bookings', { method: 'POST', body: { slot_id: slot, service_id: svc } });
-      if (url.startsWith('/#')) location.hash = url.slice(1); else location.href = url;
+      await api('/api/bookings', { method: 'POST', body: { slot_id: slot, service_id: svc } });
+      location.hash = '#/bookings?booked=1';
     } catch (e) { toast(e.message, true); $('#pay').disabled = false; if (/taken/.test(e.message)) viewBook(); }
   };
   update();
-}
-
-// Demo checkout — only used when no Stripe key is configured on the server
-async function viewPay(id) {
-  const b = await api('/api/bookings/' + id);
-  if (b.status !== 'pending') { location.hash = '#/bookings'; return; }
-  app.innerHTML = `
-    <div class="checkout card">
-      <div class="demo-note">Demo payment mode — no real card is charged. Add your Stripe keys to take real payments.</div>
-      <h2>Checkout</h2>
-      <div class="list-item"><div><h3>${esc(b.service_name)}</h3><span class="muted">${fmtFull(b.starts_at)}</span></div>
-        <span class="price">${money(b.amount_cents)}</span></div>
-      <form id="f">
-        <div class="field"><label>Card number</label><input value="4242 4242 4242 4242" inputmode="numeric"></div>
-        <div class="row"><div class="field"><label>Expiry</label><input value="12 / 30"></div>
-        <div class="field"><label>CVC</label><input value="123"></div></div>
-        <p class="error"></p>
-        <button class="btn" type="submit" style="width:100%">Pay ${money(b.amount_cents)}</button>
-      </form>
-      <p class="muted" style="font-size:13px">Your slot is held for 30 minutes.</p>
-    </div>`;
-  onSubmit($('#f'), async () => {
-    await api(`/api/bookings/${id}/demo-pay`, { method: 'POST' });
-    location.hash = '#/bookings?paid=1';
-  });
 }
 
 function greeting() {
@@ -396,7 +375,7 @@ async function viewClientHome() {
 
 async function viewMyBookings(params) {
   const list = await api('/api/my/bookings');
-  if (params?.get('paid')) toast('Payment received — you are booked! 💪');
+  if (params?.get('booked')) toast('You are booked! See you there 💪');
   const nowD = new Date();
   const upcoming = list.filter((b) => new Date(b.starts_at) > nowD && b.status !== 'cancelled').reverse();
   const past = list.filter((b) => !upcoming.includes(b));
@@ -408,14 +387,13 @@ async function viewMyBookings(params) {
     return `<div class="list-item"><div><h3>${esc(b.service_name)}</h3>
       <span class="muted">${fmtFull(b.starts_at)} · ${money(b.amount_cents)}</span></div>
       <div class="row" style="flex:0 0 auto;align-items:center">${statusBadge(b)}
-      ${b.status === 'pending' && hrs > 0 && !CONFIG.stripe ? `<a class="btn sm" href="#/pay/${b.id}">Pay now</a>` : ''}
       ${canCancel ? (lateNote ? `<span class="muted" style="font-size:13px">Within ${CONFIG.cancelHours}h — message coach to cancel</span>`
         : `<button class="btn danger sm" data-cancel="${b.id}">Cancel</button>`) : ''}</div></div>`;
   };
   app.innerHTML = `
     <div class="mobile-stack">
     ${sectionTitle('zap', 'Quick actions')}
-    <a class="action-card" href="#/book">${icon('cart')}<span><b>Book a session</b><small>Free cancellation up to ${CONFIG.cancelHours}h before</small></span></a>
+    <a class="action-card" href="#/book">${icon('cart')}<span><b>Book a session</b><small>Cancel online up to ${CONFIG.cancelHours}h before</small></span></a>
     ${sectionTitle('ticket', 'My bookings')}
     <div class="segmented"><span class="seg-thumb"></span>
       <button data-tab="upcoming">${icon('ticket')} Upcoming (${upcoming.length})</button>
@@ -436,10 +414,10 @@ async function viewMyBookings(params) {
     const t = e.target.closest('[data-tab]');
     if (t) { tab = t.dataset.tab; draw(); return; }
     const id = e.target.closest('[data-cancel]')?.dataset.cancel;
-    if (!id || !confirm('Cancel this session? If you already paid, you will get a full refund.')) return;
+    if (!id || !confirm('Cancel this session?')) return;
     try {
-      const r = await api(`/api/bookings/${id}/cancel`, { method: 'POST' });
-      toast(r.refunded ? 'Cancelled — refund is on its way.' : 'Booking cancelled.');
+      await api(`/api/bookings/${id}/cancel`, { method: 'POST' });
+      toast('Booking cancelled.');
       viewMyBookings();
     } catch (ex) { toast(ex.message, true); }
   };
@@ -468,13 +446,13 @@ async function viewMyPlan() {
 async function viewAdmin() {
   const [o, list] = await Promise.all([api('/api/admin/overview'), api('/api/admin/bookings')]);
   app.innerHTML = `
-    <div class="page-head"><div><h1>Dashboard</h1><p class="muted">Hi Coach 👋 here's what's coming up.</p></div>
+    <div class="page-head"><div><h1>Dashboard</h1><p class="muted">Hi Coach 👋 here's who you have coming up.</p></div>
       <a class="btn" href="#/admin/schedule">Add available times</a></div>
     <div class="grid c4">
-      <div class="stat">${o.upcoming}<small>Upcoming sessions</small></div>
+      <div class="stat accent">${o.week}<small>Booked next 7 days</small></div>
+      <div class="stat">${o.upcoming}<small>All upcoming</small></div>
       <div class="stat">${o.openSlots}<small>Open slots</small></div>
       <div class="stat">${o.clients}<small>Clients</small></div>
-      <div class="stat accent">${money(o.revenue30)}<small>Paid last 30 days</small></div>
     </div>
     <div class="card section">
       <div class="tabs"><button class="tab active" data-scope="upcoming">Upcoming</button><button class="tab" data-scope="past">Past</button></div>
@@ -482,14 +460,23 @@ async function viewAdmin() {
     </div>
     ${passwordCard()}`;
   bindPasswordCard();
+  const dayLabel = (d) => {
+    const k = new Date(d).toDateString();
+    if (k === new Date().toDateString()) return `Today · ${fmtDay(d)}`;
+    if (k === new Date(Date.now() + 864e5).toDateString()) return `Tomorrow · ${fmtDay(d)}`;
+    return fmtDay(d);
+  };
   const draw = (rows) => {
-    $('#blist').innerHTML = rows.length ? rows.map((b) => `
-      <div class="list-item"><div><h3>${esc(b.client_name)} · ${esc(b.service_name)}</h3>
-        <span class="muted">${fmtFull(b.starts_at)} · ${money(b.amount_cents)} · ${esc(b.client_email)}${b.client_phone ? ' · ' + esc(b.client_phone) : ''}</span></div>
-        <div class="row" style="flex:0 0 auto;align-items:center">${statusBadge(b)}
-          <a class="btn ghost sm" href="#/admin/clients/${b.client_id}">Plan</a>
-          ${['pending', 'confirmed'].includes(b.status) && new Date(b.starts_at) > new Date() ? `<button class="btn danger sm" data-cancel="${b.id}">Cancel & refund</button>` : ''}
-        </div></div>`).join('') : '<div class="empty">Nothing here yet.</div>';
+    const days = groupByDay(rows);
+    $('#blist').innerHTML = rows.length ? [...days].map(([, list]) => `
+      <div class="agenda-day"><h4>${dayLabel(list[0].starts_at)}</h4>${list.map((b) => `
+        <div class="list-item"><div class="agenda-row"><span class="agenda-time">${fmtTime(b.starts_at)}</span>
+          <div><h3>${esc(b.client_name)}</h3>
+          <span class="muted">${esc(b.service_name)} · ${esc(b.client_email)}${b.client_phone ? ' · ' + esc(b.client_phone) : ''}</span></div></div>
+          <div class="row" style="flex:0 0 auto;align-items:center">${statusBadge(b)}
+            <a class="btn ghost sm" href="#/admin/clients/${b.client_id}">Workout plan</a>
+            ${b.status === 'confirmed' && new Date(b.starts_at) > new Date() ? `<button class="btn danger sm" data-cancel="${b.id}">Cancel</button>` : ''}
+          </div></div>`).join('')}</div>`).join('') : '<div class="empty">No sessions booked yet.</div>';
   };
   draw(list);
   app.onclick = async (e) => {
@@ -499,8 +486,8 @@ async function viewAdmin() {
       draw(await api('/api/admin/bookings?scope=' + tab.dataset.scope));
     }
     const id = e.target.closest('[data-cancel]')?.dataset.cancel;
-    if (id && confirm('Cancel this booking? The client will be fully refunded.')) {
-      try { await api(`/api/bookings/${id}/cancel`, { method: 'POST' }); toast('Cancelled and refunded.'); viewAdmin(); }
+    if (id && confirm('Cancel this booking? The client will see it as cancelled by you.')) {
+      try { await api(`/api/bookings/${id}/cancel`, { method: 'POST' }); toast('Booking cancelled.'); viewAdmin(); }
       catch (ex) { toast(ex.message, true); }
     }
   };

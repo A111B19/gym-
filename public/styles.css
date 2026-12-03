@@ -124,9 +124,6 @@ textarea { resize: vertical; min-height: 80px; }
 .icon-btn { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 8px; width: 36px; height: 36px; cursor: pointer; }
 .icon-btn:hover { color: var(--danger); border-color: var(--danger); }
 
-/* checkout (demo) */
-.checkout { max-width: 460px; margin: 48px auto; }
-.demo-note { background: rgba(255,190,60,.1); color: #ffc04a; padding: 10px 12px; border-radius: 10px; font-size: 13px; margin-bottom: 16px; }
 
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--accent); color: var(--on-accent); font-weight: 600;
   padding: 12px 20px; border-radius: 10px; z-index: 50; max-width: calc(100% - 32px); box-shadow: 0 10px 30px rgba(0,0,0,.4); }
@@ -297,3 +294,14 @@ html { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
   .authed .page-head { margin-top: 28px; }
 }
 @keyframes pop { 0% { transform: scale(.6); } 60% { transform: scale(1.12); } 100% { transform: scale(1); } }
+
+/* admin agenda: who is coming when */
+.agenda-day h4 { margin: 22px 0 0; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent-text); }
+.agenda-day:first-child h4 { margin-top: 4px; }
+.agenda-row { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.agenda-time { font-weight: 800; font-size: 18px; min-width: 84px; }
+@media (max-width: 600px) {
+  .grid.c4 { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid.c4 .stat { padding: 14px 10px; font-size: 22px; }
+  .agenda-time { min-width: 64px; font-size: 16px; }
+}

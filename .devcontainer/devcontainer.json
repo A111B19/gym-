@@ -3,8 +3,8 @@
   "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
   "postCreateCommand": "npm install",
   "postAttachCommand": "npm start",
-  "forwardPorts": [3000],
+  "forwardPorts": [8787],
   "portsAttributes": {
-    "3000": { "label": "Návrh app", "onAutoForward": "openBrowser" }
+    "8787": { "label": "Návrh app", "onAutoForward": "openBrowser" }
   }
 }
