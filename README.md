@@ -2,6 +2,10 @@
 
 One web app for computers, tablets and phones (installable as an app from the browser).
 
+## Try it in the browser (no install)
+On GitHub: **Code → Codespaces → Create codespace on main**. After a minute the app starts and opens in a browser tab.
+Trainer login for this test: `coach@coachalex.com` / `changeme123`. Fake payments, nothing is charged.
+
 ## Run on your computer
 Requires Node.js 22.13 or newer (https://nodejs.org).
 
