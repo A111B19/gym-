@@ -167,7 +167,7 @@ window.addEventListener('hashchange', router);
 // ---------- public pages ----------
 async function viewHome(scrollTo) {
   const services = await api('/api/services');
-  if (ME && !scrollTo) { location.hash = ME.role === 'trainer' ? '#/admin' : '#/home'; return; }
+  if (ME && typeof scrollTo !== 'string') { location.hash = ME.role === 'trainer' ? '#/admin' : '#/home'; return; }
   const bookHref = ME ? (ME.role === 'trainer' ? '#/admin' : '#/book') : '#/register';
   app.innerHTML = `
     <section class="hero">
@@ -271,34 +271,87 @@ function groupByDay(slots) {
   return g;
 }
 
-async function viewBook(params) {
+// ---------- calendar (month view: tap a day, then pick a time) ----------
+const dayKey = (d) => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+
+function calendarWidget(host, slots, { selected, onPick, mark }) {
+  const byDay = new Map();
+  for (const s of slots) { const k = dayKey(s.starts_at); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(s); }
+  const keys = [...byDay.keys()].sort();
+  let sel = selected && byDay.has(selected) ? selected : keys[0] || null;
+  const now = new Date();
+  const minView = new Date(now.getFullYear(), now.getMonth(), 1);
+  const maxView = new Date(now.getFullYear(), now.getMonth() + 6, 1);
+  const anchor = sel ? new Date(sel + 'T12:00') : now;
+  let view = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+  const todayKey = dayKey(now);
+  const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  function draw() {
+    const y = view.getFullYear(), m = view.getMonth();
+    const lead = (new Date(y, m, 1).getDay() + 6) % 7; // weeks start on Monday
+    const days = new Date(y, m + 1, 0).getDate();
+    let cells = '<span class="cal-day empty"></span>'.repeat(lead);
+    for (let d = 1; d <= days; d++) {
+      const k = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const list = byDay.get(k) || [];
+      const cls = ['cal-day', list.length ? 'has' : 'off', k === todayKey ? 'today' : '', k === sel ? 'sel' : '', list.length && mark && mark(list) ? 'busy' : ''].filter(Boolean).join(' ');
+      cells += `<button type="button" class="${cls}" data-day="${k}" ${list.length ? '' : 'disabled'}><b>${d}</b>${list.length ? `<small>${list.length}</small>` : ''}</button>`;
+    }
+    host.innerHTML = `
+      <div class="cal-top">
+        <button type="button" class="cal-nav" data-nav="-1" aria-label="Previous month" ${view <= minView ? 'disabled' : ''}>${icon('chevron', 'flip')}</button>
+        <h3>${view.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h3>
+        <button type="button" class="cal-nav" data-nav="1" aria-label="Next month" ${view >= maxView ? 'disabled' : ''}>${icon('chevron')}</button>
+      </div>
+      <div class="cal-week">${labels.map((l) => `<span>${l}</span>`).join('')}</div>
+      <div class="cal-grid">${cells}</div>
+      <p class="cal-legend"><i></i> Days with free times. The small number is how many.</p>`;
+  }
+  host.onclick = (e) => {
+    const n = e.target.closest('[data-nav]');
+    if (n) { view = new Date(view.getFullYear(), view.getMonth() + Number(n.dataset.nav), 1); draw(); return; }
+    const d = e.target.closest('[data-day]');
+    if (d && !d.disabled) { sel = d.dataset.day; draw(); onPick(sel, byDay.get(sel)); }
+  };
+  draw();
+  onPick(sel, sel ? byDay.get(sel) : []);
+}
+
+async function viewBook() {
   const [services, slots] = await Promise.all([api('/api/services'), api('/api/slots/open')]);
   let svc = services[0]?.id, slot = null;
-  const days = groupByDay(slots);
   app.innerHTML = `
-    <div class="page-head"><div><h1>Book a session</h1><p class="muted">Pick a session type, then a time that works for you. You pay at the gym.</p></div></div>
+    <div class="page-head"><div><h1>Book a session</h1><p class="muted">Pick a session type, a day and a time. You pay at the gym.</p></div></div>
     <h3>1. Session type</h3>
     <div class="grid c3" id="svcs">${services.map((s) => `
       <div class="card service-pick" data-id="${s.id}"><h3>${esc(s.name)}</h3>
         <p class="muted">${esc(s.description)}</p><span class="price">${money(s.price_cents)}</span> <span class="muted">· ${s.duration_min} min</span></div>`).join('')}
     </div>
-    <h3 class="section">2. Time</h3>
-    <div class="card">${days.size ? [...days].map(([d, list]) => `
-      <div class="day"><h3>${fmtDay(list[0].starts_at)}</h3><div class="slots">
-        ${list.map((s) => `<button class="slot" data-id="${s.id}">${fmtTime(s.starts_at)}</button>`).join('')}</div></div>`).join('')
-      : emptyState('calendar', 'No open times right now — check back soon.')}
-    </div>
+    <h3 class="section">2. Pick a day, then a time</h3>
+    ${slots.length ? '<div class="book-grid"><div class="card cal" id="cal"></div><div class="card times" id="times"></div></div>'
+      : `<div class="card">${emptyState('calendar', 'No open times right now — check back soon.')}</div>`}
     <div class="card sticky-bar" id="bar" hidden>
       <div id="summary"></div>
       <button class="btn" id="pay">Book this session</button>
     </div>`;
+  let dayList = [];
+  const drawTimes = (day, list) => {
+    dayList = list || [];
+    if (!slots.length) return;
+    $('#times').innerHTML = dayList.length
+      ? `<h3>${fmtDay(dayList[0].starts_at)}</h3><p class="muted">${dayList.length} free time${dayList.length === 1 ? '' : 's'}. Tap one.</p>
+         <div class="time-grid">${dayList.map((s) => `<button type="button" class="slot${s.id === slot ? ' selected' : ''}" data-id="${s.id}">${fmtTime(s.starts_at)}</button>`).join('')}</div>`
+      : '<p class="muted">Tap a day with free times.</p>';
+  };
   const update = () => {
     $$('.service-pick').forEach((el) => el.classList.toggle('selected', Number(el.dataset.id) === svc));
     $$('.slot').forEach((el) => el.classList.toggle('selected', Number(el.dataset.id) === slot));
     const s = services.find((x) => x.id === svc), t = slots.find((x) => x.id === slot);
     $('#bar').hidden = !(s && t);
-    if (s && t) $('#summary').innerHTML = `<b>${esc(s.name)}</b> · ${fmtFull(t.starts_at)}<br><span class="accent" style="font-weight:700">${money(s.price_cents)}</span>`;
+    if (s && t) $('#summary').innerHTML = `<b>${esc(s.name)}</b> · ${fmtFull(t.starts_at)}<br><span class="accent" style="font-weight:700">${money(s.price_cents)} at the gym</span>`;
   };
+  if (slots.length) calendarWidget($('#cal'), slots, { onPick: (day, list) => { drawTimes(day, list); update(); } });
   app.onclick = (e) => {
     const c = e.target.closest('.service-pick'); if (c) { svc = Number(c.dataset.id); update(); }
     const b = e.target.closest('.slot'); if (b) { slot = Number(b.dataset.id); update(); }
@@ -493,59 +546,93 @@ async function viewAdmin() {
   };
 }
 
-async function viewSchedule() {
+async function viewSchedule(keep) {
   const slots = await api('/api/admin/slots');
-  const today = new Date(); const in4w = new Date(Date.now() + 28 * 86400000);
-  const d2s = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const wd = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const days = groupByDay(slots);
+  const selectedDay = typeof keep === 'string' ? keep : null;
+  const DAYS = [['Mon', 1], ['Tue', 2], ['Wed', 3], ['Thu', 4], ['Fri', 5], ['Sat', 6], ['Sun', 0]];
+  const RANGES = [[1, '1 week'], [2, '2 weeks'], [4, '4 weeks'], [8, '8 weeks']];
+  let days = new Set([1, 2, 3, 4, 5]);
+  let weeks = 4;
+  let times = ['06:00', '07:00', '08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00'];
+  let onTimes = new Set(['07:00', '08:00', '17:00', '18:00', '19:00']);
+
   app.innerHTML = `
-    <div class="page-head"><div><h1>Schedule</h1><p class="muted">Add the times clients can book. Times show in each person's local timezone.</p></div></div>
-    <div class="card">
-      <h2>Add available times</h2>
+    <div class="page-head"><div><h1>Schedule</h1><p class="muted">Tap a day to see its times and who booked them. Add new times below.</p></div></div>
+    <div class="book-grid"><div class="card cal" id="cal"></div><div class="card times" id="times"></div></div>
+    <div class="card section"><h2>Add available times</h2>
       <form id="f">
-        <div class="row">
-          <div class="field"><label>From date</label><input type="date" name="from" value="${d2s(today)}" required></div>
-          <div class="field"><label>To date</label><input type="date" name="to" value="${d2s(in4w)}" required></div>
-          <div class="field"><label>Session length</label><select name="dur"><option>30</option><option selected>60</option><option>90</option><option>120</option></select></div>
-        </div>
-        <div class="field"><label>Days of week</label><div class="chips" id="wd">${wd.map((n, i) => `<span class="chip ${i >= 1 && i <= 5 ? 'on' : ''}" data-d="${i}">${n}</span>`).join('')}</div></div>
-        <div class="field"><label>Start times (comma separated, 24h)</label><input name="times" value="07:00, 08:00, 17:00, 18:00, 19:00" required></div>
-        <p class="error"></p>
-        <button class="btn" type="submit">Add times</button>
+        <div class="field"><label>1. Which days of the week?</label><div class="chips" id="wd"></div></div>
+        <div class="field"><label>2. Which start times? Tap to switch on or off</label><div class="chips" id="hrs"></div>
+          <div class="row" style="margin-top:10px;align-items:end"><div class="field" style="flex:0 1 150px"><label>Another time</label><input type="time" id="extra"></div>
+            <button class="btn ghost sm" type="button" id="addExtra" style="flex:0 0 auto;margin-bottom:14px">+ Add</button></div></div>
+        <div class="field"><label>3. For how long should these repeat?</label><div class="chips" id="rng"></div></div>
+        <div class="field" style="max-width:220px"><label>Length of each session (minutes)</label><select name="dur"><option>30</option><option selected>60</option><option>90</option><option>120</option></select></div>
+        <p class="preview" id="pv"></p><p class="error"></p>
+        <button class="btn" type="submit">Add these times</button>
       </form>
-    </div>
-    <div class="card section"><h2>Upcoming slots</h2>
-      ${days.size ? [...days].map(([k, list]) => `<div class="day"><h3>${fmtDay(list[0].starts_at)}</h3><div class="slots">
-        ${list.map((s) => s.booked_by
-          ? `<span class="slot selected" title="Booked">${fmtTime(s.starts_at)} · ${esc(s.booked_by)}</span>`
-          : `<button class="slot" data-del="${s.id}" title="Click to remove">${fmtTime(s.starts_at)} ✕</button>`).join('')}
-      </div></div>`).join('') : '<div class="empty">No upcoming slots. Add some above.</div>'}
     </div>`;
-  $('#wd').onclick = (e) => e.target.closest('.chip')?.classList.toggle('on');
-  onSubmit($('#f'), async (d) => {
-    const on = $$('#wd .chip.on').map((c) => Number(c.dataset.d));
-    const times = d.times.split(',').map((t) => t.trim()).filter(Boolean);
-    if (times.some((t) => !/^\d{1,2}:\d{2}$/.test(t))) throw new Error('Times must look like 07:00, 18:30');
-    const starts = [];
-    for (let day = new Date(d.from + 'T00:00'); day <= new Date(d.to + 'T00:00'); day.setDate(day.getDate() + 1)) {
-      if (!on.includes(day.getDay())) continue;
-      for (const t of times) {
+
+  // --- calendar of existing times ---
+  const drawDay = (day, list) => {
+    $('#times').innerHTML = list && list.length
+      ? `<h3>${fmtDay(list[0].starts_at)}</h3><p class="muted">${list.filter((s) => s.booked_by).length} booked, ${list.filter((s) => !s.booked_by).length} free</p>
+         ${list.map((s) => `<div class="time-row${s.booked_by ? ' booked' : ''}"><b>${fmtTime(s.starts_at)}</b>
+           <span>${s.booked_by ? `Booked by <b>${esc(s.booked_by)}</b>` : 'Free'}</span>
+           ${s.booked_by ? '' : `<button type="button" class="btn danger sm" data-del="${s.id}">Remove</button>`}</div>`).join('')}`
+      : `<h3>No times yet</h3><p class="muted">${slots.length ? 'Tap a day with a dot.' : 'Use the form below to add your first times.'}</p>`;
+  };
+  calendarWidget($('#cal'), slots, { selected: selectedDay, mark: (list) => list.some((s) => s.booked_by), onPick: drawDay });
+
+  // --- form: day chips, time chips, range ---
+  const drawChips = () => {
+    $('#wd').innerHTML = DAYS.map(([n, i]) => `<span class="chip${days.has(i) ? ' on' : ''}" data-d="${i}">${n}</span>`).join('');
+    $('#hrs').innerHTML = times.map((t) => `<span class="chip${onTimes.has(t) ? ' on' : ''}" data-t="${t}">${t}</span>`).join('');
+    $('#rng').innerHTML = RANGES.map(([n, l]) => `<span class="chip${weeks === n ? ' on' : ''}" data-w="${n}">${l}</span>`).join('');
+    const n = starts().length;
+    $('#pv').textContent = days.size && onTimes.size
+      ? `This will add up to ${n} time${n === 1 ? '' : 's'} over the next ${weeks} week${weeks === 1 ? '' : 's'}.`
+      : 'Pick at least one day and one time.';
+  };
+  const starts = () => {
+    const out = [], today = new Date(), now = new Date();
+    today.setHours(0, 0, 0, 0);
+    const end = new Date(today); end.setDate(end.getDate() + weeks * 7 - 1);
+    for (const d = new Date(today); d <= end; d.setDate(d.getDate() + 1)) {
+      if (!days.has(d.getDay())) continue;
+      for (const t of onTimes) {
         const [h, m] = t.split(':').map(Number);
-        const s = new Date(day); s.setHours(h, m, 0, 0);
-        if (s > new Date()) starts.push(s.toISOString());
+        const s = new Date(d); s.setHours(h, m, 0, 0);
+        if (s > now) out.push(s.toISOString());
       }
     }
-    if (!starts.length) throw new Error('No future times match those settings.');
-    if (starts.length > 500) throw new Error('That is more than 500 slots — pick a shorter date range.');
-    const r = await api('/api/admin/slots', { method: 'POST', body: { starts, duration_min: Number(d.dur) } });
-    toast(`Added ${r.added} slot${r.added === 1 ? '' : 's'}.`);
-    viewSchedule();
+    return out;
+  };
+  $('#f').addEventListener('click', (e) => {
+    const d = e.target.closest('[data-d]'), t = e.target.closest('[data-t]'), w = e.target.closest('[data-w]');
+    if (d) { const i = Number(d.dataset.d); days.has(i) ? days.delete(i) : days.add(i); drawChips(); }
+    if (t) { onTimes.has(t.dataset.t) ? onTimes.delete(t.dataset.t) : onTimes.add(t.dataset.t); drawChips(); }
+    if (w) { weeks = Number(w.dataset.w); drawChips(); }
+  });
+  $('#addExtra').onclick = () => {
+    const v = $('#extra').value;
+    if (!v) return;
+    if (!times.includes(v)) times = [...times, v].sort();
+    onTimes.add(v); $('#extra').value = ''; drawChips();
+  };
+  drawChips();
+  onSubmit($('#f'), async (d) => {
+    const list = starts();
+    if (!list.length) throw new Error('Pick at least one day and one time.');
+    if (list.length > 500) throw new Error(`That is ${list.length} times, the most you can add at once is 500. Pick fewer days, times or weeks.`);
+    const r = await api('/api/admin/slots', { method: 'POST', body: { starts: list, duration_min: Number(d.dur) } });
+    toast(`Added ${r.added} time${r.added === 1 ? '' : 's'}.`);
+    viewSchedule(dayKey(list[0]));
   });
   app.onclick = async (e) => {
     const id = e.target.closest('[data-del]')?.dataset.del;
     if (!id) return;
-    try { await api('/api/admin/slots/' + id, { method: 'DELETE' }); e.target.closest('[data-del]').remove(); }
+    const day = $('#cal .cal-day.sel')?.dataset.day;
+    try { await api('/api/admin/slots/' + id, { method: 'DELETE' }); toast('Time removed.'); viewSchedule(day); }
     catch (ex) { toast(ex.message, true); }
   };
 }
@@ -654,6 +741,22 @@ async function viewServices() {
       price_cents: Math.round(Number(d.price) * 100), active: !!d.active } });
     toast('Saved.'); viewServices();
   }));
+}
+
+// ---------- 3D tilt: big tiles lean towards the mouse ----------
+if (matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) {
+  let tilted = null;
+  const reset = () => { if (tilted) { tilted.style.transform = ''; tilted = null; } };
+  document.addEventListener('pointermove', (e) => {
+    const el = e.target.closest ? e.target.closest('.service-pick, .action-card, .stat, .quote') : null;
+    if (tilted && tilted !== el) reset();
+    if (!el) return;
+    tilted = el;
+    const r = el.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width - 0.5, y = (e.clientY - r.top) / r.height - 0.5;
+    el.style.transform = `perspective(800px) rotateX(${(-y * 8).toFixed(2)}deg) rotateY(${(x * 10).toFixed(2)}deg) translateY(-5px) scale(1.025)`;
+  });
+  document.addEventListener('pointerout', (e) => { if (!e.relatedTarget) reset(); });
 }
 
 // ---------- boot ----------
