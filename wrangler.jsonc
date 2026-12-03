@@ -9,7 +9,7 @@
     { "binding": "DB", "database_name": "navrh", "database_id": "32d075f1-b1ab-4d8c-b10a-04dca2833e28" }
   ],
   "vars": {
-    "CURRENCY": "usd",
+    "CURRENCY": "czk",
     "CANCEL_HOURS": "24"
   }
   // Secrets (set with `npx wrangler secret put NAME`): TRAINER_EMAIL, TRAINER_PASSWORD

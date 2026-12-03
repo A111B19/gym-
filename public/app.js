@@ -4,7 +4,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const app = $('#app');
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let ME = null;
-let CONFIG = { currency: 'usd', cancelHours: 24 };
+let CONFIG = { currency: 'czk', cancelHours: 24 };
 
 async function api(url, opts = {}) {
   const res = await fetch(url, {
@@ -13,7 +13,7 @@ async function api(url, opts = {}) {
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Something went wrong');
+  if (!res.ok) throw new Error(data.error || 'Něco se nepovedlo');
   return data;
 }
 function toast(msg, err = false) {
@@ -21,14 +21,16 @@ function toast(msg, err = false) {
   t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false;
   clearTimeout(t._h); t._h = setTimeout(() => (t.hidden = true), 3500);
 }
-const money = (c) => new Intl.NumberFormat(undefined, { style: 'currency', currency: CONFIG.currency.toUpperCase() }).format(c / 100);
-const fmtDay = (d) => new Date(d).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
-const fmtTime = (d) => new Date(d).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const money = (c) => new Intl.NumberFormat('cs-CZ', { style: 'currency', currency: CONFIG.currency.toUpperCase(), minimumFractionDigits: c % 100 ? 2 : 0, maximumFractionDigits: 2 }).format(c / 100);
+const fmtDay = (d) => new Date(d).toLocaleDateString('cs-CZ', { weekday: 'long', day: 'numeric', month: 'long' });
+const fmtTime = (d) => new Date(d).toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' });
 const fmtFull = (d) => `${fmtDay(d)} · ${fmtTime(d)}`;
+const plural = (n, one, few, many) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
+const fmtDate = (d) => new Date(d).toLocaleDateString('cs-CZ');
 const statusBadge = (b) => {
-  if (b.status === 'cancelled') return `<span class="badge bad">Cancelled${b.cancelled_by === 'trainer' ? ' by coach' : ''}</span>`;
-  if (new Date(b.ends_at) < new Date()) return `<span class="badge">Completed</span>`;
-  return `<span class="badge ok">Booked</span>`;
+  if (b.status === 'cancelled') return `<span class="badge bad">Zrušeno${b.cancelled_by === 'trainer' ? ' trenérem' : ''}</span>`;
+  if (new Date(b.ends_at) < new Date()) return `<span class="badge">Proběhlo</span>`;
+  return `<span class="badge ok">Rezervováno</span>`;
 };
 function onSubmit(form, fn) {
   form.addEventListener('submit', async (e) => {
@@ -74,10 +76,10 @@ const HOURS = { 0: ['08:00', '20:00'], 1: ['06:00', '22:00'], 2: ['06:00', '22:0
 
 // ---------- bottom tab bar (mobile) ----------
 function tabsFor() {
-  if (!ME) return [['#/', 'home', 'Home'], ['#/programs', 'star', 'Programs'], ['#/register', 'calendar', 'Book'], ['#/login', 'login', 'Log in']];
-  if (ME.role === 'trainer') return [['#/admin', 'grid', 'Dashboard'], ['#/admin/schedule', 'calendar', 'Schedule'],
-    ['#/admin/clients', 'users', 'Clients'], ['#/admin/services', 'tag', 'Services']];
-  return [['#/home', 'home', 'Home'], ['#/book', 'calendar', 'Book'], ['#/bookings', 'ticket', 'Bookings'], ['#/plan', 'dumbbell', 'Plan']];
+  if (!ME) return [['#/', 'home', 'Domů'], ['#/programs', 'star', 'Programy'], ['#/register', 'calendar', 'Rezervovat'], ['#/login', 'login', 'Přihlášení']];
+  if (ME.role === 'trainer') return [['#/admin', 'grid', 'Přehled'], ['#/admin/schedule', 'calendar', 'Rozvrh'],
+    ['#/admin/clients', 'users', 'Klienti'], ['#/admin/services', 'tag', 'Služby']];
+  return [['#/home', 'home', 'Domů'], ['#/book', 'calendar', 'Rezervovat'], ['#/bookings', 'ticket', 'Termíny'], ['#/plan', 'dumbbell', 'Plán']];
 }
 function renderTabbar() {
   const bar = $('#tabbar');
@@ -91,8 +93,8 @@ function renderTabbar() {
     bar.innerHTML = `<a href="#/" class="side-brand">NÁVRH</a><span class="bubble"></span>` + tabs.map(([h, ic, t]) =>
       `<a href="${h}" class="tab-item">${icon(ic)}<span>${t}</span></a>`).join('') +
       (ME ? `<div class="side-foot"><span class="row-ico">${esc(ME.name.trim()[0] || '?').toUpperCase()}</span>
-        <span class="row-txt"><b>${esc(ME.name)}</b><small>${ME.role === 'trainer' ? 'Admin' : 'Member'}</small></span>
-        <a href="#logout" class="side-out" title="Log out" aria-label="Log out">${icon('logout')}</a></div>` : '');
+        <span class="row-txt"><b>${esc(ME.name)}</b><small>${ME.role === 'trainer' ? 'Správce' : 'Klient'}</small></span>
+        <a href="#logout" class="side-out" title="Odhlásit se" aria-label="Odhlásit se">${icon('logout')}</a></div>` : '');
   }
   const path = (location.hash || '#/').split('?')[0];
   // longest matching prefix wins (so #/admin/clients/5 highlights "Clients")
@@ -115,10 +117,10 @@ function renderTabbar() {
 function renderNav() {
   renderTabbar();
   const links = !ME
-    ? [['#/', 'Home'], ['#/programs', 'Programs'], ['#/results', 'Results'], ['#/contact', 'Contact'], ['#/login', 'Log in']]
+    ? [['#/', 'Domů'], ['#/programs', 'Programy'], ['#/results', 'Výsledky'], ['#/contact', 'Kontakt'], ['#/login', 'Přihlášení']]
     : ME.role === 'trainer'
-      ? [['#/admin', 'Dashboard'], ['#/admin/schedule', 'Schedule'], ['#/admin/clients', 'Clients & plans'], ['#/admin/services', 'Services'], ['#logout', 'Log out']]
-      : [['#/home', 'Home'], ['#/book', 'Book'], ['#/bookings', 'My bookings'], ['#/plan', 'My plan'], ['#logout', 'Log out']];
+      ? [['#/admin', 'Přehled'], ['#/admin/schedule', 'Rozvrh'], ['#/admin/clients', 'Klienti a plány'], ['#/admin/services', 'Služby'], ['#logout', 'Odhlásit se']]
+      : [['#/home', 'Domů'], ['#/book', 'Rezervovat'], ['#/bookings', 'Moje rezervace'], ['#/plan', 'Můj plán'], ['#logout', 'Odhlásit se']];
   const cur = location.hash || '#/';
   $('#nav-links').innerHTML = links
     .map(([h, t]) => `<a href="${h}" class="${cur.split('?')[0] === h ? 'active' : ''}">${t}</a>`).join('');
@@ -160,7 +162,7 @@ async function router() {
     catch (e) { app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
     return;
   }
-  app.innerHTML = `<div class="empty"><h2>Page not found</h2><a class="btn" href="#/">Go home</a></div>`;
+  app.innerHTML = `<div class="empty"><h2>Stránka nenalezena</h2><a class="btn" href="#/">Domů</a></div>`;
 }
 window.addEventListener('hashchange', router);
 
@@ -171,15 +173,15 @@ async function viewHome(scrollTo) {
   const bookHref = ME ? (ME.role === 'trainer' ? '#/admin' : '#/book') : '#/register';
   app.innerHTML = `
     <section class="hero">
-      <h1>Build the body you want.</h1>
-      <p>1-on-1 training and custom plans.</p>
-      <a class="btn lg" href="${bookHref}">Book a session</a>
+      <h1>Vybuduj si tělo, které chceš.</h1>
+      <p>Osobní tréninky a plány na míru.</p>
+      <a class="btn lg" href="${bookHref}">Rezervovat trénink</a>
       <div class="stats">
-        <div class="stat">120+ clients</div><div class="stat">8 yrs</div><div class="stat">24/7 chat</div>
+        <div class="stat">120+ klientů</div><div class="stat">8 let</div><div class="stat">Chat 24/7</div>
       </div>
     </section>
     <section class="section" id="programs">
-      <h2>Programs</h2>
+      <h2>Programy</h2>
       <div class="grid c3">${services.map((s) => `
         <div class="card"><h3>${esc(s.name)}</h3><p class="muted">${esc(s.description)}</p>
           <div class="row" style="align-items:center"><span class="price">${money(s.price_cents)}</span>
@@ -187,18 +189,18 @@ async function viewHome(scrollTo) {
       </div>
     </section>
     <section class="section" id="results">
-      <h2>Results</h2>
+      <h2>Výsledky</h2>
       <div class="grid c3">
-        <div class="card quote">“Down 14 kg in 5 months and stronger than ever. The custom plan made it simple.”<b>— Marko, client since 2024</b></div>
-        <div class="card quote">“First pull-up at 38. My coach knows exactly when to push and when to back off.”<b>— Ivana</b></div>
-        <div class="card quote">“Booking and paying online is so easy, and my workouts are always in the app.”<b>— Luka</b></div>
+        <div class="card quote">„Za 5 měsíců jsem zhubl 14 kg a jsem silnější než kdy dřív. Plán na míru to hodně zjednodušil.“<b>— Marko, klient od roku 2024</b></div>
+        <div class="card quote">„První shyb v 38 letech. Můj trenér přesně ví, kdy přitlačit a kdy ubrat.“<b>— Ivana</b></div>
+        <div class="card quote">„Rezervace online je jednoduchá a moje tréninky mám vždycky po ruce v aplikaci.“<b>— Luka</b></div>
       </div>
     </section>
     <section class="section" id="contact">
-      <h2>Contact</h2>
-      <div class="card"><p>Questions before you book? Message me any time — I reply within a few hours.</p>
-        <p class="muted">Email: coach@coachalex.com</p>
-        <a class="btn" href="${bookHref}">Book a session</a></div>
+      <h2>Kontakt</h2>
+      <div class="card"><p>Máte před rezervací otázky? Napište mi kdykoli, odpovídám do pár hodin.</p>
+        <p class="muted">E-mail: coach@coachalex.com</p>
+        <a class="btn" href="${bookHref}">Rezervovat trénink</a></div>
     </section>
     <footer>© ${new Date().getFullYear()} Návrh</footer>`;
   if (typeof scrollTo === 'string') $('#' + scrollTo)?.scrollIntoView({ behavior: 'smooth' });
@@ -212,14 +214,14 @@ function viewLogin() {
   if (ME) return afterLogin();
   app.innerHTML = `
     <div class="center-box card">
-      <h2>Welcome back</h2><p class="muted">Log in to book sessions and see your plan.</p>
+      <h2>Vítejte zpět</h2><p class="muted">Přihlaste se, rezervujte tréninky a prohlédněte si svůj plán.</p>
       <form id="f">
-        <div class="field"><label>Email</label><input name="email" type="email" required autocomplete="email"></div>
-        <div class="field"><label>Password</label><input name="password" type="password" required autocomplete="current-password"></div>
+        <div class="field"><label>E-mail</label><input name="email" type="email" required autocomplete="email"></div>
+        <div class="field"><label>Heslo</label><input name="password" type="password" required autocomplete="current-password"></div>
         <p class="error"></p>
-        <button class="btn" style="width:100%" type="submit">Log in</button>
+        <button class="btn" style="width:100%" type="submit">Přihlásit se</button>
       </form>
-      <p class="muted" style="text-align:center">New here? <a href="#/register" class="accent">Create an account</a></p>
+      <p class="muted" style="text-align:center">Jste tu poprvé? <a href="#/register" class="accent">Vytvořit účet</a></p>
     </div>`;
   onSubmit($('#f'), async (d) => { await api('/api/login', { method: 'POST', body: d }); await loadMe(); afterLogin(); });
 }
@@ -227,37 +229,37 @@ function viewRegister() {
   if (ME) return afterLogin();
   app.innerHTML = `
     <div class="center-box card">
-      <h2>Create your account</h2><p class="muted">Takes 30 seconds. Then pick a time.</p>
+      <h2>Vytvořte si účet</h2><p class="muted">Zabere to 30 sekund. Potom si vyberete termín.</p>
       <form id="f">
-        <div class="field"><label>Full name</label><input name="name" required autocomplete="name"></div>
-        <div class="field"><label>Email</label><input name="email" type="email" required autocomplete="email"></div>
-        <div class="field"><label>Phone (optional)</label><input name="phone" type="tel" autocomplete="tel"></div>
-        <div class="field"><label>Password (min 8 characters)</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
+        <div class="field"><label>Celé jméno</label><input name="name" required autocomplete="name"></div>
+        <div class="field"><label>E-mail</label><input name="email" type="email" required autocomplete="email"></div>
+        <div class="field"><label>Telefon (nepovinné)</label><input name="phone" type="tel" autocomplete="tel"></div>
+        <div class="field"><label>Heslo (min. 8 znaků)</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
         <p class="error"></p>
-        <button class="btn" style="width:100%" type="submit">Create account</button>
+        <button class="btn" style="width:100%" type="submit">Vytvořit účet</button>
       </form>
-      <p class="muted" style="text-align:center">Have an account? <a href="#/login" class="accent">Log in</a></p>
+      <p class="muted" style="text-align:center">Už máte účet? <a href="#/login" class="accent">Přihlásit se</a></p>
     </div>`;
   onSubmit($('#f'), async (d) => { await api('/api/register', { method: 'POST', body: d }); await loadMe(); afterLogin(); });
 }
 
 function passwordCard() {
-  return `${sectionTitle('shield', 'Account')}
+  return `${sectionTitle('shield', 'Účet')}
     <div class="grid c2">
-      <form class="card" id="em"><h3 style="margin-bottom:12px">Login email</h3>
-        <div class="field"><label>Email</label><input name="email" type="email" required autocomplete="email" value="${esc(ME.email)}"></div>
-        <div class="field"><label>Current password</label><input name="current" type="password" required autocomplete="current-password"></div>
-        <p class="error"></p><button class="btn sm" type="submit">Update email</button></form>
-      <form class="card" id="pw"><h3 style="margin-bottom:12px">Change password</h3>
-        <div class="field"><label>Current password</label><input name="current" type="password" required autocomplete="current-password"></div>
-        <div class="field"><label>New password</label><input name="next" type="password" minlength="8" required autocomplete="new-password"></div>
-        <p class="error"></p><button class="btn sm" type="submit">Update password</button></form>
+      <form class="card" id="em"><h3 style="margin-bottom:12px">Přihlašovací e-mail</h3>
+        <div class="field"><label>E-mail</label><input name="email" type="email" required autocomplete="email" value="${esc(ME.email)}"></div>
+        <div class="field"><label>Současné heslo</label><input name="current" type="password" required autocomplete="current-password"></div>
+        <p class="error"></p><button class="btn sm" type="submit">Změnit e-mail</button></form>
+      <form class="card" id="pw"><h3 style="margin-bottom:12px">Změna hesla</h3>
+        <div class="field"><label>Současné heslo</label><input name="current" type="password" required autocomplete="current-password"></div>
+        <div class="field"><label>Nové heslo</label><input name="next" type="password" minlength="8" required autocomplete="new-password"></div>
+        <p class="error"></p><button class="btn sm" type="submit">Změnit heslo</button></form>
     </div>`;
 }
 function bindPasswordCard() {
   const pw = $('#pw'), em = $('#em');
-  if (pw) onSubmit(pw, async (d) => { await api('/api/me/password', { method: 'POST', body: d }); pw.reset(); toast('Password updated.'); });
-  if (em) onSubmit(em, async (d) => { await api('/api/me/email', { method: 'POST', body: d }); await loadMe(); $('[name=current]', em).value = ''; toast('Email updated.'); });
+  if (pw) onSubmit(pw, async (d) => { await api('/api/me/password', { method: 'POST', body: d }); pw.reset(); toast('Heslo bylo změněno.'); });
+  if (em) onSubmit(em, async (d) => { await api('/api/me/email', { method: 'POST', body: d }); await loadMe(); $('[name=current]', em).value = ''; toast('E-mail byl změněn.'); });
 }
 
 // ---------- client ----------
@@ -285,7 +287,7 @@ function calendarWidget(host, slots, { selected, onPick, mark }) {
   const anchor = sel ? new Date(sel + 'T12:00') : now;
   let view = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
   const todayKey = dayKey(now);
-  const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const labels = ['Po', 'Út', 'St', 'Čt', 'Pá', 'So', 'Ne'];
 
   function draw() {
     const y = view.getFullYear(), m = view.getMonth();
@@ -300,13 +302,13 @@ function calendarWidget(host, slots, { selected, onPick, mark }) {
     }
     host.innerHTML = `
       <div class="cal-top">
-        <button type="button" class="cal-nav" data-nav="-1" aria-label="Previous month" ${view <= minView ? 'disabled' : ''}>${icon('chevron', 'flip')}</button>
-        <h3>${view.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h3>
-        <button type="button" class="cal-nav" data-nav="1" aria-label="Next month" ${view >= maxView ? 'disabled' : ''}>${icon('chevron')}</button>
+        <button type="button" class="cal-nav" data-nav="-1" aria-label="Předchozí měsíc" ${view <= minView ? 'disabled' : ''}>${icon('chevron', 'flip')}</button>
+        <h3>${view.toLocaleDateString('cs-CZ', { month: 'long', year: 'numeric' })}</h3>
+        <button type="button" class="cal-nav" data-nav="1" aria-label="Další měsíc" ${view >= maxView ? 'disabled' : ''}>${icon('chevron')}</button>
       </div>
       <div class="cal-week">${labels.map((l) => `<span>${l}</span>`).join('')}</div>
       <div class="cal-grid">${cells}</div>
-      <p class="cal-legend"><i></i> Days with free times. The small number is how many.</p>`;
+      <p class="cal-legend"><i></i> Dny s volnými termíny. Malé číslo říká, kolik jich je.</p>`;
   }
   host.onclick = (e) => {
     const n = e.target.closest('[data-nav]');
@@ -322,34 +324,34 @@ async function viewBook() {
   const [services, slots] = await Promise.all([api('/api/services'), api('/api/slots/open')]);
   let svc = services[0]?.id, slot = null;
   app.innerHTML = `
-    <div class="page-head"><div><h1>Book a session</h1><p class="muted">Pick a session type, a day and a time. You pay at the gym.</p></div></div>
-    <h3>1. Session type</h3>
+    <div class="page-head"><div><h1>Rezervace tréninku</h1><p class="muted">Vyberte typ tréninku, den a čas. Platí se v posilovně.</p></div></div>
+    <h3>1. Typ tréninku</h3>
     <div class="grid c3" id="svcs">${services.map((s) => `
       <div class="card service-pick" data-id="${s.id}"><h3>${esc(s.name)}</h3>
         <p class="muted">${esc(s.description)}</p><span class="price">${money(s.price_cents)}</span> <span class="muted">· ${s.duration_min} min</span></div>`).join('')}
     </div>
-    <h3 class="section">2. Pick a day, then a time</h3>
+    <h3 class="section">2. Vyberte den a potom čas</h3>
     ${slots.length ? '<div class="book-grid"><div class="card cal" id="cal"></div><div class="card times" id="times"></div></div>'
-      : `<div class="card">${emptyState('calendar', 'No open times right now — check back soon.')}</div>`}
+      : `<div class="card">${emptyState('calendar', 'Teď nejsou žádné volné termíny, zkuste to brzy znovu.')}</div>`}
     <div class="card sticky-bar" id="bar" hidden>
       <div id="summary"></div>
-      <button class="btn" id="pay">Book this session</button>
+      <button class="btn" id="pay">Rezervovat tento termín</button>
     </div>`;
   let dayList = [];
   const drawTimes = (day, list) => {
     dayList = list || [];
     if (!slots.length) return;
     $('#times').innerHTML = dayList.length
-      ? `<h3>${fmtDay(dayList[0].starts_at)}</h3><p class="muted">${dayList.length} free time${dayList.length === 1 ? '' : 's'}. Tap one.</p>
+      ? `<h3>${fmtDay(dayList[0].starts_at)}</h3><p class="muted">Volných termínů: ${dayList.length}. Klepněte na čas.</p>
          <div class="time-grid">${dayList.map((s) => `<button type="button" class="slot${s.id === slot ? ' selected' : ''}" data-id="${s.id}">${fmtTime(s.starts_at)}</button>`).join('')}</div>`
-      : '<p class="muted">Tap a day with free times.</p>';
+      : '<p class="muted">Klepněte na den s volnými termíny.</p>';
   };
   const update = () => {
     $$('.service-pick').forEach((el) => el.classList.toggle('selected', Number(el.dataset.id) === svc));
     $$('.slot').forEach((el) => el.classList.toggle('selected', Number(el.dataset.id) === slot));
     const s = services.find((x) => x.id === svc), t = slots.find((x) => x.id === slot);
     $('#bar').hidden = !(s && t);
-    if (s && t) $('#summary').innerHTML = `<b>${esc(s.name)}</b> · ${fmtFull(t.starts_at)}<br><span class="accent" style="font-weight:700">${money(s.price_cents)} at the gym</span>`;
+    if (s && t) $('#summary').innerHTML = `<b>${esc(s.name)}</b> · ${fmtFull(t.starts_at)}<br><span class="accent" style="font-weight:700">${money(s.price_cents)}, platba v posilovně</span>`;
   };
   if (slots.length) calendarWidget($('#cal'), slots, { onPick: (day, list) => { drawTimes(day, list); update(); } });
   app.onclick = (e) => {
@@ -361,14 +363,14 @@ async function viewBook() {
     try {
       await api('/api/bookings', { method: 'POST', body: { slot_id: slot, service_id: svc } });
       location.hash = '#/bookings?booked=1';
-    } catch (e) { toast(e.message, true); $('#pay').disabled = false; if (/taken/.test(e.message)) viewBook(); }
+    } catch (e) { toast(e.message, true); $('#pay').disabled = false; if (/obsazen/.test(e.message)) viewBook(); }
   };
   update();
 }
 
 function greeting() {
   const h = new Date().getHours();
-  return h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+  return h < 10 ? 'Dobré ráno' : h < 18 ? 'Dobrý den' : 'Dobrý večer';
 }
 function openNow() {
   const d = new Date(), [o, c] = HOURS[d.getDay()] || [];
@@ -385,40 +387,40 @@ async function viewClientHome() {
   const next = bookings.filter((b) => b.status === 'confirmed' && new Date(b.starts_at) > new Date())
     .sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at))[0];
   const st = openNow();
-  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const dayNames = ['Neděle', 'Pondělí', 'Úterý', 'Středa', 'Čtvrtek', 'Pátek', 'Sobota'];
   const today = new Date().getDay();
   const first = esc(ME.name.split(' ')[0]);
   app.innerHTML = `
     <div class="mobile-stack">
-    ${sectionTitle('zap', 'Quick actions')}
-    <a class="action-card" href="#/book">${icon('cart')}<span><b>Book a session</b><small>Pick a time that suits you</small></span></a>
+    ${sectionTitle('zap', 'Rychlé akce')}
+    <a class="action-card" href="#/book">${icon('cart')}<span><b>Rezervovat trénink</b><small>Vyberte si čas, který vám vyhovuje</small></span></a>
 
     <div class="home-grid"><section>
-    ${sectionTitle('info', 'Overview')}
+    ${sectionTitle('info', 'Přehled')}
     <div class="card panel">
       <h2 class="hello">${greeting()}, ${first} 💪</h2>
-      ${next ? `<div class="next-card"><small>Next session</small><b>${fmtDay(next.starts_at)}</b>
+      ${next ? `<div class="next-card"><small>Další trénink</small><b>${fmtDay(next.starts_at)}</b>
           <span class="big-time">${fmtTime(next.starts_at)}</span><span class="muted">${esc(next.service_name)}</span>
-          <a class="btn sm ghost" href="#/bookings">Manage</a></div>`
-        : `<div class="next-card none"><small>Next session</small><span class="muted">Nothing booked yet.</span>
-          <a class="btn sm" href="#/book">Book now</a></div>`}
+          <a class="btn sm ghost" href="#/bookings">Spravovat</a></div>`
+        : `<div class="next-card none"><small>Další trénink</small><span class="muted">Zatím nemáte nic rezervováno.</span>
+          <a class="btn sm" href="#/book">Rezervovat</a></div>`}
       <div class="hours-row"><span class="row-ico accent-bg">${icon('shield')}</span>
-        <span class="row-txt"><b>${st.o ? `${st.o} – ${st.c}` : 'Closed today'}</b><small>${dayNames[today]}</small></span>
-        <span class="pill ${st.open ? 'on' : 'off'}">${st.open ? 'OPEN' : 'CLOSED'}</span></div>
+        <span class="row-txt"><b>${st.o ? `${st.o} – ${st.c}` : 'Dnes zavřeno'}</b><small>${dayNames[today]}</small></span>
+        <span class="pill ${st.open ? 'on' : 'off'}">${st.open ? 'OTEVŘENO' : 'ZAVŘENO'}</span></div>
       <details class="nav-row"><summary><span class="row-ico">${icon('clock')}</span>
-        <span class="row-txt"><b>Opening hours</b><small>See the full week</small></span>${icon('chevron', 'chev')}</summary>
+        <span class="row-txt"><b>Otevírací doba</b><small>Celý týden</small></span>${icon('chevron', 'chev')}</summary>
         <div class="hours-list">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<div class="${d === today ? 'today' : ''}">
-          <span>${dayNames[d]}</span><span>${HOURS[d] ? HOURS[d].join(' – ') : 'Closed'}</span></div>`).join('')}</div></details>
+          <span>${dayNames[d]}</span><span>${HOURS[d] ? HOURS[d].join(' – ') : 'Zavřeno'}</span></div>`).join('')}</div></details>
       <details class="nav-row"><summary><span class="row-ico">${icon('tag')}</span>
-        <span class="row-txt"><b>Prices</b><small>Sessions & pricing</small></span>${icon('chevron', 'chev')}</summary>
+        <span class="row-txt"><b>Ceník</b><small>Tréninky a ceny</small></span>${icon('chevron', 'chev')}</summary>
         <div class="hours-list">${services.map((s) => `<div><span>${esc(s.name)} · ${s.duration_min} min</span><span class="accent">${money(s.price_cents)}</span></div>`).join('')}</div></details>
     </div>
     </section><section>
-    ${sectionTitle('dumbbell', 'Training')}
+    ${sectionTitle('dumbbell', 'Trénink')}
     <div class="card panel">
-      ${navRow('dumbbell', plan ? esc(plan.title) : 'My plan', plan ? `${plan.days.length} training day${plan.days.length === 1 ? '' : 's'}${plan.goal ? ' · ' + esc(plan.goal) : ''}` : 'Your coach will post it soon', '#/plan')}
-      ${navRow('ticket', 'My bookings', `${bookings.filter((b) => b.status === 'confirmed').length} confirmed`, '#/bookings')}
-      ${navRow('chat', 'Contact coach', 'Questions? Send a message', 'mailto:coach@coachalex.com')}
+      ${navRow('dumbbell', plan ? esc(plan.title) : 'Můj plán', plan ? `${plan.days.length} ${plural(plan.days.length, 'tréninkový den', 'tréninkové dny', 'tréninkových dnů')}${plan.goal ? ' · ' + esc(plan.goal) : ''}` : 'Trenér ho brzy zveřejní', '#/plan')}
+      ${navRow('ticket', 'Moje rezervace', `Potvrzeno: ${bookings.filter((b) => b.status === 'confirmed').length}`, '#/bookings')}
+      ${navRow('chat', 'Napsat trenérovi', 'Dotazy? Napište zprávu', 'mailto:coach@coachalex.com')}
     </div>
     </section></div>
     ${passwordCard()}
@@ -428,7 +430,7 @@ async function viewClientHome() {
 
 async function viewMyBookings(params) {
   const list = await api('/api/my/bookings');
-  if (params?.get('booked')) toast('You are booked! See you there 💪');
+  if (params?.get('booked')) toast('Máte rezervováno! Uvidíme se 💪');
   const nowD = new Date();
   const upcoming = list.filter((b) => new Date(b.starts_at) > nowD && b.status !== 'cancelled').reverse();
   const past = list.filter((b) => !upcoming.includes(b));
@@ -440,17 +442,17 @@ async function viewMyBookings(params) {
     return `<div class="list-item"><div><h3>${esc(b.service_name)}</h3>
       <span class="muted">${fmtFull(b.starts_at)} · ${money(b.amount_cents)}</span></div>
       <div class="row" style="flex:0 0 auto;align-items:center">${statusBadge(b)}
-      ${canCancel ? (lateNote ? `<span class="muted" style="font-size:13px">Within ${CONFIG.cancelHours}h — message coach to cancel</span>`
-        : `<button class="btn danger sm" data-cancel="${b.id}">Cancel</button>`) : ''}</div></div>`;
+      ${canCancel ? (lateNote ? `<span class="muted" style="font-size:13px">Méně než ${CONFIG.cancelHours} h předem, zrušení vyřiďte s trenérem</span>`
+        : `<button class="btn danger sm" data-cancel="${b.id}">Zrušit</button>`) : ''}</div></div>`;
   };
   app.innerHTML = `
     <div class="mobile-stack">
-    ${sectionTitle('zap', 'Quick actions')}
-    <a class="action-card" href="#/book">${icon('cart')}<span><b>Book a session</b><small>Cancel online up to ${CONFIG.cancelHours}h before</small></span></a>
-    ${sectionTitle('ticket', 'My bookings')}
+    ${sectionTitle('zap', 'Rychlé akce')}
+    <a class="action-card" href="#/book">${icon('cart')}<span><b>Rezervovat trénink</b><small>Online zrušení nejpozději ${CONFIG.cancelHours} h předem</small></span></a>
+    ${sectionTitle('ticket', 'Moje rezervace')}
     <div class="segmented"><span class="seg-thumb"></span>
-      <button data-tab="upcoming">${icon('ticket')} Upcoming (${upcoming.length})</button>
-      <button data-tab="history">${icon('calendar')} History (${past.length})</button></div>
+      <button data-tab="upcoming">${icon('ticket')} Nadcházející (${upcoming.length})</button>
+      <button data-tab="history">${icon('calendar')} Historie (${past.length})</button></div>
     <div id="blist"></div>
     </div>`;
   const draw = () => {
@@ -459,18 +461,18 @@ async function viewMyBookings(params) {
     const rows = tab === 'upcoming' ? upcoming : past;
     $('#blist').innerHTML = rows.length ? `<div class="card">${rows.map(item).join('')}</div>`
       : emptyState(tab === 'upcoming' ? 'calendar' : 'clock',
-        tab === 'upcoming' ? 'You have no upcoming sessions.' : 'No past sessions yet.',
-        tab === 'upcoming' ? '<a class="btn" href="#/book">Book a session</a>' : '');
+        tab === 'upcoming' ? 'Nemáte žádné nadcházející tréninky.' : 'Zatím žádné proběhlé tréninky.',
+        tab === 'upcoming' ? '<a class="btn" href="#/book">Rezervovat trénink</a>' : '');
   };
   draw();
   app.onclick = async (e) => {
     const t = e.target.closest('[data-tab]');
     if (t) { tab = t.dataset.tab; draw(); return; }
     const id = e.target.closest('[data-cancel]')?.dataset.cancel;
-    if (!id || !confirm('Cancel this session?')) return;
+    if (!id || !confirm('Zrušit tento trénink?')) return;
     try {
       await api(`/api/bookings/${id}/cancel`, { method: 'POST' });
-      toast('Booking cancelled.');
+      toast('Rezervace byla zrušena.');
       viewMyBookings();
     } catch (ex) { toast(ex.message, true); }
   };
@@ -478,45 +480,45 @@ async function viewMyBookings(params) {
 
 function planHtml(p) {
   return `
-    ${p.goal ? `<div class="card" style="margin-bottom:16px"><label>Goal</label><b>${esc(p.goal)}</b></div>` : ''}
+    ${p.goal ? `<div class="card" style="margin-bottom:16px"><label>Cíl</label><b>${esc(p.goal)}</b></div>` : ''}
     <div class="grid c2">${p.days.map((d) => `
-      <div class="card plan-day"><h3>${esc(d.name || 'Workout')}</h3>
+      <div class="card plan-day"><h3>${esc(d.name || 'Trénink')}</h3>
         ${d.exercises.map((e) => `<div class="ex"><b>${esc(e.name)}</b>
-          <span class="meta">${[e.sets && e.reps ? `${esc(e.sets)} × ${esc(e.reps)}` : esc(e.sets || e.reps), esc(e.weight), e.rest ? `rest ${esc(e.rest)}` : ''].filter(Boolean).join(' · ')}</span>
-          ${e.notes ? `<span class="note">${esc(e.notes)}</span>` : ''}</div>`).join('') || '<p class="muted">Rest day</p>'}
+          <span class="meta">${[e.sets && e.reps ? `${esc(e.sets)} × ${esc(e.reps)}` : esc(e.sets || e.reps), esc(e.weight), e.rest ? `pauza ${esc(e.rest)}` : ''].filter(Boolean).join(' · ')}</span>
+          ${e.notes ? `<span class="note">${esc(e.notes)}</span>` : ''}</div>`).join('') || '<p class="muted">Den volna</p>'}
       </div>`).join('')}
     </div>
-    ${p.notes ? `<div class="card section"><h3>Coach notes</h3><p style="white-space:pre-wrap">${esc(p.notes)}</p></div>` : ''}`;
+    ${p.notes ? `<div class="card section"><h3>Poznámky trenéra</h3><p style="white-space:pre-wrap">${esc(p.notes)}</p></div>` : ''}`;
 }
 async function viewMyPlan() {
   const p = await api('/api/my/plan');
   app.innerHTML = p
-    ? `<div class="page-head"><div><h1>${esc(p.title)}</h1><p class="muted">Updated ${new Date(p.updated_at + 'Z').toLocaleDateString()}</p></div></div>${planHtml(p)}`
-    : `<div class="page-head"><h1>My plan</h1></div>${emptyState('dumbbell', "Your coach hasn't posted your plan yet.", '<a class="btn" href="#/book">Book your first session</a>')}`;
+    ? `<div class="page-head"><div><h1>${esc(p.title)}</h1><p class="muted">Aktualizováno ${fmtDate(p.updated_at + 'Z')}</p></div></div>${planHtml(p)}`
+    : `<div class="page-head"><h1>Můj plán</h1></div>${emptyState('dumbbell', "Trenér zatím nezveřejnil váš plán.", '<a class="btn" href="#/book">Rezervovat první trénink</a>')}`;
 }
 
 // ---------- trainer ----------
 async function viewAdmin() {
   const [o, list] = await Promise.all([api('/api/admin/overview'), api('/api/admin/bookings')]);
   app.innerHTML = `
-    <div class="page-head"><div><h1>Dashboard</h1><p class="muted">Hi Coach 👋 here's who you have coming up.</p></div>
-      <a class="btn" href="#/admin/schedule">Add available times</a></div>
+    <div class="page-head"><div><h1>Přehled</h1><p class="muted">Ahoj trenére 👋 tady vidíte, kdo k vám přijde.</p></div>
+      <a class="btn" href="#/admin/schedule">Přidat volné termíny</a></div>
     <div class="grid c4">
-      <div class="stat accent">${o.week}<small>Booked next 7 days</small></div>
-      <div class="stat">${o.upcoming}<small>All upcoming</small></div>
-      <div class="stat">${o.openSlots}<small>Open slots</small></div>
-      <div class="stat">${o.clients}<small>Clients</small></div>
+      <div class="stat accent">${o.week}<small>Rezervace na 7 dní</small></div>
+      <div class="stat">${o.upcoming}<small>Všechny nadcházející</small></div>
+      <div class="stat">${o.openSlots}<small>Volné termíny</small></div>
+      <div class="stat">${o.clients}<small>Klienti</small></div>
     </div>
     <div class="card section">
-      <div class="tabs"><button class="tab active" data-scope="upcoming">Upcoming</button><button class="tab" data-scope="past">Past</button></div>
+      <div class="tabs"><button class="tab active" data-scope="upcoming">Nadcházející</button><button class="tab" data-scope="past">Proběhlé</button></div>
       <div id="blist"></div>
     </div>
     ${passwordCard()}`;
   bindPasswordCard();
   const dayLabel = (d) => {
     const k = new Date(d).toDateString();
-    if (k === new Date().toDateString()) return `Today · ${fmtDay(d)}`;
-    if (k === new Date(Date.now() + 864e5).toDateString()) return `Tomorrow · ${fmtDay(d)}`;
+    if (k === new Date().toDateString()) return `Dnes · ${fmtDay(d)}`;
+    if (k === new Date(Date.now() + 864e5).toDateString()) return `Zítra · ${fmtDay(d)}`;
     return fmtDay(d);
   };
   const draw = (rows) => {
@@ -527,9 +529,9 @@ async function viewAdmin() {
           <div><h3>${esc(b.client_name)}</h3>
           <span class="muted">${esc(b.service_name)} · ${esc(b.client_email)}${b.client_phone ? ' · ' + esc(b.client_phone) : ''}</span></div></div>
           <div class="row" style="flex:0 0 auto;align-items:center">${statusBadge(b)}
-            <a class="btn ghost sm" href="#/admin/clients/${b.client_id}">Workout plan</a>
-            ${b.status === 'confirmed' && new Date(b.starts_at) > new Date() ? `<button class="btn danger sm" data-cancel="${b.id}">Cancel</button>` : ''}
-          </div></div>`).join('')}</div>`).join('') : '<div class="empty">No sessions booked yet.</div>';
+            <a class="btn ghost sm" href="#/admin/clients/${b.client_id}">Plán cvičení</a>
+            ${b.status === 'confirmed' && new Date(b.starts_at) > new Date() ? `<button class="btn danger sm" data-cancel="${b.id}">Zrušit</button>` : ''}
+          </div></div>`).join('')}</div>`).join('') : '<div class="empty">Zatím žádné rezervace.</div>';
   };
   draw(list);
   app.onclick = async (e) => {
@@ -539,8 +541,8 @@ async function viewAdmin() {
       draw(await api('/api/admin/bookings?scope=' + tab.dataset.scope));
     }
     const id = e.target.closest('[data-cancel]')?.dataset.cancel;
-    if (id && confirm('Cancel this booking? The client will see it as cancelled by you.')) {
-      try { await api(`/api/bookings/${id}/cancel`, { method: 'POST' }); toast('Booking cancelled.'); viewAdmin(); }
+    if (id && confirm('Zrušit tuto rezervaci? Klient uvidí, že ji zrušil trenér.')) {
+      try { await api(`/api/bookings/${id}/cancel`, { method: 'POST' }); toast('Rezervace byla zrušena.'); viewAdmin(); }
       catch (ex) { toast(ex.message, true); }
     }
   };
@@ -549,37 +551,37 @@ async function viewAdmin() {
 async function viewSchedule(keep) {
   const slots = await api('/api/admin/slots');
   const selectedDay = typeof keep === 'string' ? keep : null;
-  const DAYS = [['Mon', 1], ['Tue', 2], ['Wed', 3], ['Thu', 4], ['Fri', 5], ['Sat', 6], ['Sun', 0]];
-  const RANGES = [[1, '1 week'], [2, '2 weeks'], [4, '4 weeks'], [8, '8 weeks']];
+  const DAYS = [['Po', 1], ['Út', 2], ['St', 3], ['Čt', 4], ['Pá', 5], ['So', 6], ['Ne', 0]];
+  const RANGES = [[1, '1 týden'], [2, '2 týdny'], [4, '4 týdny'], [8, '8 týdnů']];
   let days = new Set([1, 2, 3, 4, 5]);
   let weeks = 4;
   let times = ['06:00', '07:00', '08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00'];
   let onTimes = new Set(['07:00', '08:00', '17:00', '18:00', '19:00']);
 
   app.innerHTML = `
-    <div class="page-head"><div><h1>Schedule</h1><p class="muted">Tap a day to see its times and who booked them. Add new times below.</p></div></div>
+    <div class="page-head"><div><h1>Rozvrh</h1><p class="muted">Klepněte na den a uvidíte jeho termíny a kdo si je rezervoval. Nové termíny přidáte níže.</p></div></div>
     <div class="book-grid"><div class="card cal" id="cal"></div><div class="card times" id="times"></div></div>
-    <div class="card section"><h2>Add available times</h2>
+    <div class="card section"><h2>Přidat volné termíny</h2>
       <form id="f">
-        <div class="field"><label>1. Which days of the week?</label><div class="chips" id="wd"></div></div>
-        <div class="field"><label>2. Which start times? Tap to switch on or off</label><div class="chips" id="hrs"></div>
-          <div class="row" style="margin-top:10px;align-items:end"><div class="field" style="flex:0 1 150px"><label>Another time</label><input type="time" id="extra"></div>
-            <button class="btn ghost sm" type="button" id="addExtra" style="flex:0 0 auto;margin-bottom:14px">+ Add</button></div></div>
-        <div class="field"><label>3. For how long should these repeat?</label><div class="chips" id="rng"></div></div>
-        <div class="field" style="max-width:220px"><label>Length of each session (minutes)</label><select name="dur"><option>30</option><option selected>60</option><option>90</option><option>120</option></select></div>
+        <div class="field"><label>1. Které dny v týdnu?</label><div class="chips" id="wd"></div></div>
+        <div class="field"><label>2. Které začátky? Klepnutím zapnete nebo vypnete</label><div class="chips" id="hrs"></div>
+          <div class="row" style="margin-top:10px;align-items:end"><div class="field" style="flex:0 1 150px"><label>Jiný čas</label><input type="time" id="extra"></div>
+            <button class="btn ghost sm" type="button" id="addExtra" style="flex:0 0 auto;margin-bottom:14px">+ Přidat</button></div></div>
+        <div class="field"><label>3. Na jak dlouho se mají opakovat?</label><div class="chips" id="rng"></div></div>
+        <div class="field" style="max-width:220px"><label>Délka jednoho tréninku (minuty)</label><select name="dur"><option>30</option><option selected>60</option><option>90</option><option>120</option></select></div>
         <p class="preview" id="pv"></p><p class="error"></p>
-        <button class="btn" type="submit">Add these times</button>
+        <button class="btn" type="submit">Přidat tyto termíny</button>
       </form>
     </div>`;
 
   // --- calendar of existing times ---
   const drawDay = (day, list) => {
     $('#times').innerHTML = list && list.length
-      ? `<h3>${fmtDay(list[0].starts_at)}</h3><p class="muted">${list.filter((s) => s.booked_by).length} booked, ${list.filter((s) => !s.booked_by).length} free</p>
+      ? `<h3>${fmtDay(list[0].starts_at)}</h3><p class="muted">Rezervováno: ${list.filter((s) => s.booked_by).length}, volných: ${list.filter((s) => !s.booked_by).length}</p>
          ${list.map((s) => `<div class="time-row${s.booked_by ? ' booked' : ''}"><b>${fmtTime(s.starts_at)}</b>
-           <span>${s.booked_by ? `Booked by <b>${esc(s.booked_by)}</b>` : 'Free'}</span>
-           ${s.booked_by ? '' : `<button type="button" class="btn danger sm" data-del="${s.id}">Remove</button>`}</div>`).join('')}`
-      : `<h3>No times yet</h3><p class="muted">${slots.length ? 'Tap a day with a dot.' : 'Use the form below to add your first times.'}</p>`;
+           <span>${s.booked_by ? `Rezervace: <b>${esc(s.booked_by)}</b>` : 'Volné'}</span>
+           ${s.booked_by ? '' : `<button type="button" class="btn danger sm" data-del="${s.id}">Odebrat</button>`}</div>`).join('')}`
+      : `<h3>Zatím žádné termíny</h3><p class="muted">${slots.length ? 'Klepněte na den s termíny.' : 'Pomocí formuláře níže přidejte první termíny.'}</p>`;
   };
   calendarWidget($('#cal'), slots, { selected: selectedDay, mark: (list) => list.some((s) => s.booked_by), onPick: drawDay });
 
@@ -590,8 +592,8 @@ async function viewSchedule(keep) {
     $('#rng').innerHTML = RANGES.map(([n, l]) => `<span class="chip${weeks === n ? ' on' : ''}" data-w="${n}">${l}</span>`).join('');
     const n = starts().length;
     $('#pv').textContent = days.size && onTimes.size
-      ? `This will add up to ${n} time${n === 1 ? '' : 's'} over the next ${weeks} week${weeks === 1 ? '' : 's'}.`
-      : 'Pick at least one day and one time.';
+      ? `Přidá se až ${n} ${plural(n, 'termín', 'termíny', 'termínů')} na dalších ${weeks} ${plural(weeks, 'týden', 'týdny', 'týdnů')}.`
+      : 'Vyberte alespoň jeden den a jeden čas.';
   };
   const starts = () => {
     const out = [], today = new Date(), now = new Date();
@@ -622,17 +624,17 @@ async function viewSchedule(keep) {
   drawChips();
   onSubmit($('#f'), async (d) => {
     const list = starts();
-    if (!list.length) throw new Error('Pick at least one day and one time.');
-    if (list.length > 500) throw new Error(`That is ${list.length} times, the most you can add at once is 500. Pick fewer days, times or weeks.`);
+    if (!list.length) throw new Error('Vyberte alespoň jeden den a jeden čas.');
+    if (list.length > 500) throw new Error(`To je ${list.length} termínů, najednou jich lze přidat nejvýše 500. Vyberte méně dnů, časů nebo týdnů.`);
     const r = await api('/api/admin/slots', { method: 'POST', body: { starts: list, duration_min: Number(d.dur) } });
-    toast(`Added ${r.added} time${r.added === 1 ? '' : 's'}.`);
+    toast(`Přidáno termínů: ${r.added}.`);
     viewSchedule(dayKey(list[0]));
   });
   app.onclick = async (e) => {
     const id = e.target.closest('[data-del]')?.dataset.del;
     if (!id) return;
     const day = $('#cal .cal-day.sel')?.dataset.day;
-    try { await api('/api/admin/slots/' + id, { method: 'DELETE' }); toast('Time removed.'); viewSchedule(day); }
+    try { await api('/api/admin/slots/' + id, { method: 'DELETE' }); toast('Termín byl odebrán.'); viewSchedule(day); }
     catch (ex) { toast(ex.message, true); }
   };
 }
@@ -640,18 +642,18 @@ async function viewSchedule(keep) {
 async function viewClients() {
   const list = await api('/api/admin/clients');
   app.innerHTML = `
-    <div class="page-head"><div><h1>Clients & plans</h1><p class="muted">Open a client to write their personal workout plan. They see it in their app.</p></div>
-      <input id="q" placeholder="Search clients…" style="max-width:280px"></div>
+    <div class="page-head"><div><h1>Klienti a plány</h1><p class="muted">Otevřete klienta a napište mu osobní cvičební plán. Uvidí ho ve své aplikaci.</p></div>
+      <input id="q" placeholder="Hledat klienty…" style="max-width:280px"></div>
     <div class="card" id="cl"></div>`;
   const draw = (q = '') => {
     const rows = list.filter((c) => (c.name + c.email).toLowerCase().includes(q.toLowerCase()));
     $('#cl').innerHTML = rows.length ? rows.map((c) => `
       <div class="list-item"><div><h3>${esc(c.name)}</h3>
-        <span class="muted">${esc(c.email)}${c.phone ? ' · ' + esc(c.phone) : ''} · ${c.sessions} session${c.sessions === 1 ? '' : 's'}</span></div>
+        <span class="muted">${esc(c.email)}${c.phone ? ' · ' + esc(c.phone) : ''} · ${c.sessions} ${plural(c.sessions, 'trénink', 'tréninky', 'tréninků')}</span></div>
         <div class="row" style="flex:0 0 auto;align-items:center">
-          ${c.plan_updated ? `<span class="badge ok">Plan updated ${new Date(c.plan_updated + 'Z').toLocaleDateString()}</span>` : '<span class="badge warn">No plan yet</span>'}
-          <a class="btn sm" href="#/admin/clients/${c.id}">${c.plan_updated ? 'Edit plan' : 'Create plan'}</a></div></div>`).join('')
-      : '<div class="empty">No clients yet. When people sign up they appear here.</div>';
+          ${c.plan_updated ? `<span class="badge ok">Plán aktualizován ${fmtDate(c.plan_updated + 'Z')}</span>` : '<span class="badge warn">Zatím bez plánu</span>'}
+          <a class="btn sm" href="#/admin/clients/${c.id}">${c.plan_updated ? 'Upravit plán' : 'Vytvořit plán'}</a></div></div>`).join('')
+      : '<div class="empty">Zatím žádní klienti. Až se někdo zaregistruje, objeví se tady.</div>';
   };
   $('#q').oninput = (e) => draw(e.target.value);
   draw();
@@ -659,38 +661,38 @@ async function viewClients() {
 
 async function viewPlanEditor(id) {
   const { client, plan } = await api(`/api/admin/clients/${id}/plan`);
-  const p = plan || { title: `${client.name.split(' ')[0]}'s plan`, goal: '', notes: '',
-    days: [{ name: 'Day 1 — Upper body', exercises: [{ name: '', sets: '3', reps: '10', weight: '', rest: '90s', notes: '' }] }] };
+  const p = plan || { title: `Plán – ${client.name.split(' ')[0]}`, goal: '', notes: '',
+    days: [{ name: 'Den 1 — Horní polovina těla', exercises: [{ name: '', sets: '3', reps: '10', weight: '', rest: '90s', notes: '' }] }] };
 
   const exRow = (e = {}) => `
     <div class="ex-edit">
-      <input class="name" placeholder="Exercise (e.g. Bench press)" data-k="name" value="${esc(e.name)}">
-      <input placeholder="Sets" data-k="sets" value="${esc(e.sets)}">
-      <input placeholder="Reps" data-k="reps" value="${esc(e.reps)}">
-      <input placeholder="Weight" data-k="weight" value="${esc(e.weight)}">
-      <input placeholder="Rest" data-k="rest" value="${esc(e.rest)}">
-      <button type="button" class="icon-btn" data-rm-ex title="Remove">✕</button>
-      <input class="notes" placeholder="Notes / cues (optional)" data-k="notes" value="${esc(e.notes)}">
+      <input class="name" placeholder="Cvik (např. Bench press)" data-k="name" value="${esc(e.name)}">
+      <input placeholder="Série" data-k="sets" value="${esc(e.sets)}">
+      <input placeholder="Opakování" data-k="reps" value="${esc(e.reps)}">
+      <input placeholder="Váha" data-k="weight" value="${esc(e.weight)}">
+      <input placeholder="Pauza" data-k="rest" value="${esc(e.rest)}">
+      <button type="button" class="icon-btn" data-rm-ex title="Odebrat">✕</button>
+      <input class="notes" placeholder="Poznámky (nepovinné)" data-k="notes" value="${esc(e.notes)}">
     </div>`;
   const dayBox = (d = { name: '', exercises: [{}] }) => `
     <div class="card plan-day-edit section">
-      <div class="row" style="align-items:center"><input class="day-name" placeholder="Day name (e.g. Day 2 — Legs)" value="${esc(d.name)}" style="font-weight:700">
-        <button type="button" class="btn danger sm" data-rm-day style="flex:0 0 auto">Remove day</button></div>
+      <div class="row" style="align-items:center"><input class="day-name" placeholder="Název dne (např. Den 2 — Nohy)" value="${esc(d.name)}" style="font-weight:700">
+        <button type="button" class="btn danger sm" data-rm-day style="flex:0 0 auto">Odebrat den</button></div>
       <div class="exs" style="margin-top:14px">${(d.exercises.length ? d.exercises : [{}]).map(exRow).join('')}</div>
-      <button type="button" class="btn ghost sm" data-add-ex>+ Add exercise</button>
+      <button type="button" class="btn ghost sm" data-add-ex>+ Přidat cvik</button>
     </div>`;
 
   app.innerHTML = `
-    <div class="page-head"><div><a href="#/admin/clients" class="muted">← Clients</a><h1>Plan for ${esc(client.name)}</h1>
+    <div class="page-head"><div><a href="#/admin/clients" class="muted">← Klienti</a><h1>Plán pro ${esc(client.name)}</h1>
       <p class="muted">${esc(client.email)}</p></div>
-      <div class="row" style="flex:0 0 auto"><button class="btn ghost" id="preview">Preview</button><button class="btn" id="save">Save plan</button></div></div>
+      <div class="row" style="flex:0 0 auto"><button class="btn ghost" id="preview">Náhled</button><button class="btn" id="save">Uložit plán</button></div></div>
     <div class="card">
-      <div class="row"><div class="field"><label>Plan title</label><input id="title" value="${esc(p.title)}"></div>
-        <div class="field"><label>Goal</label><input id="goal" value="${esc(p.goal)}" placeholder="e.g. Lose 8 kg, first pull-up"></div></div>
-      <div class="field"><label>Coach notes (nutrition, cardio, reminders…)</label><textarea id="notes">${esc(p.notes)}</textarea></div>
+      <div class="row"><div class="field"><label>Název plánu</label><input id="title" value="${esc(p.title)}"></div>
+        <div class="field"><label>Cíl</label><input id="goal" value="${esc(p.goal)}" placeholder="např. zhubnout 8 kg, první shyb"></div></div>
+      <div class="field"><label>Poznámky trenéra (strava, kardio, připomínky…)</label><textarea id="notes">${esc(p.notes)}</textarea></div>
     </div>
     <div id="days">${p.days.map(dayBox).join('')}</div>
-    <button class="btn ghost section" id="add-day">+ Add training day</button>
+    <button class="btn ghost section" id="add-day">+ Přidat tréninkový den</button>
     <div id="pv"></div>`;
 
   const collect = () => ({
@@ -705,15 +707,15 @@ async function viewPlanEditor(id) {
   app.onclick = (e) => {
     if (e.target.closest('[data-add-ex]')) { $('.exs', e.target.closest('.plan-day-edit')).insertAdjacentHTML('beforeend', exRow()); dirty = true; }
     if (e.target.closest('[data-rm-ex]')) { e.target.closest('.ex-edit').remove(); dirty = true; }
-    if (e.target.closest('[data-rm-day]') && confirm('Remove this day?')) { e.target.closest('.plan-day-edit').remove(); dirty = true; }
+    if (e.target.closest('[data-rm-day]') && confirm('Odebrat tento den?')) { e.target.closest('.plan-day-edit').remove(); dirty = true; }
   };
-  $('#add-day').onclick = () => { $('#days').insertAdjacentHTML('beforeend', dayBox({ name: `Day ${$$('.plan-day-edit').length + 1}`, exercises: [{}] })); dirty = true; };
+  $('#add-day').onclick = () => { $('#days').insertAdjacentHTML('beforeend', dayBox({ name: `Den ${$$('.plan-day-edit').length + 1}`, exercises: [{}] })); dirty = true; };
   $('#preview').onclick = () => {
-    $('#pv').innerHTML = `<div class="section"><h2>What ${esc(client.name.split(' ')[0])} sees</h2><h1>${esc($('#title').value)}</h1>${planHtml(collect())}</div>`;
+    $('#pv').innerHTML = `<div class="section"><h2>Co vidí ${esc(client.name.split(' ')[0])}</h2><h1>${esc($('#title').value)}</h1>${planHtml(collect())}</div>`;
     $('#pv').scrollIntoView({ behavior: 'smooth' });
   };
   $('#save').onclick = async () => {
-    try { await api(`/api/admin/clients/${id}/plan`, { method: 'PUT', body: collect() }); dirty = false; toast('Plan saved — client can see it now.'); }
+    try { await api(`/api/admin/clients/${id}/plan`, { method: 'PUT', body: collect() }); dirty = false; toast('Plán uložen, klient ho už vidí.'); }
     catch (ex) { toast(ex.message, true); }
   };
   window.onbeforeunload = () => (dirty ? true : undefined);
@@ -724,22 +726,22 @@ async function viewServices() {
   const form = (s = {}) => `
     <form class="card svc-form" style="margin-bottom:16px">
       <input type="hidden" name="id" value="${s.id || ''}">
-      <div class="row"><div class="field"><label>Name</label><input name="name" value="${esc(s.name)}" required></div>
-        <div class="field" style="flex:0 1 140px"><label>Price</label><input name="price" type="number" step="0.01" min="0.5" value="${s.price_cents ? (s.price_cents / 100).toFixed(2) : ''}" required></div>
-        <div class="field" style="flex:0 1 140px"><label>Minutes</label><input name="duration_min" type="number" min="15" step="5" value="${s.duration_min || 60}"></div></div>
-      <div class="field"><label>Description</label><input name="description" value="${esc(s.description)}"></div>
+      <div class="row"><div class="field"><label>Název</label><input name="name" value="${esc(s.name)}" required></div>
+        <div class="field" style="flex:0 1 140px"><label>Cena</label><input name="price" type="number" step="0.01" min="0.5" value="${s.price_cents ? String(s.price_cents / 100) : ''}" required></div>
+        <div class="field" style="flex:0 1 140px"><label>Minuty</label><input name="duration_min" type="number" min="15" step="5" value="${s.duration_min || 60}"></div></div>
+      <div class="field"><label>Popis</label><input name="description" value="${esc(s.description)}"></div>
       <div class="row" style="align-items:center"><label style="flex:0 0 auto;display:flex;gap:8px;align-items:center;margin:0">
-        <input type="checkbox" name="active" style="width:auto" ${s.active === 0 ? '' : 'checked'}> Visible to clients</label>
-        <span class="error"></span><button class="btn sm" type="submit" style="flex:0 0 auto">${s.id ? 'Save' : 'Add service'}</button></div>
+        <input type="checkbox" name="active" style="width:auto" ${s.active === 0 ? '' : 'checked'}> Viditelné pro klienty</label>
+        <span class="error"></span><button class="btn sm" type="submit" style="flex:0 0 auto">${s.id ? 'Uložit' : 'Přidat službu'}</button></div>
     </form>`;
   app.innerHTML = `
-    <div class="page-head"><div><h1>Services & prices</h1><p class="muted">What clients can book and what it costs.</p></div></div>
-    ${list.map(form).join('')}<h2 class="section">New service</h2>${form()}`;
+    <div class="page-head"><div><h1>Služby a ceny</h1><p class="muted">Co si mohou klienti rezervovat a kolik to stojí.</p></div></div>
+    ${list.map(form).join('')}<h2 class="section">Nová služba</h2>${form()}`;
   $$('.svc-form').forEach((f) => onSubmit(f, async (d) => {
     await api('/api/admin/services', { method: 'POST', body: {
       id: d.id || undefined, name: d.name, description: d.description, duration_min: Number(d.duration_min),
       price_cents: Math.round(Number(d.price) * 100), active: !!d.active } });
-    toast('Saved.'); viewServices();
+    toast('Uloženo.'); viewServices();
   }));
 }
 

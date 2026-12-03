@@ -1,7 +1,8 @@
 {
-  "name": "Návrh — Personal Training",
+  "name": "Návrh — Osobní trénink",
   "short_name": "Návrh",
-  "description": "Book sessions, pay online and follow your personal workout plan.",
+  "description": "Rezervujte tréninky a sledujte svůj osobní cvičební plán.",
+  "lang": "cs",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

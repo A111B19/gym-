@@ -66,9 +66,9 @@ function ensureInit(env) {
       await env.DB.prepare(
         `INSERT INTO services (name, description, duration_min, price_cents)
          SELECT * FROM (
-           SELECT '1-on-1 Training' AS name, 'Full personal training session in the gym.' AS description, 60 AS duration_min, 6000 AS price_cents
-           UNION ALL SELECT 'Quick Session', 'Focused 30 minute session — technique or a single body part.', 30, 3500
-           UNION ALL SELECT 'Assessment & Plan', 'Body assessment, goals and a custom plan built for you.', 90, 9000
+           SELECT 'Osobní trénink' AS name, 'Celý osobní trénink v posilovně.' AS description, 60 AS duration_min, 100000 AS price_cents
+           UNION ALL SELECT 'Krátký trénink', 'Soustředěný 30minutový trénink: technika nebo jedna partie.', 30, 60000
+           UNION ALL SELECT 'Vstupní měření a plán', 'Měření postavy, cíle a cvičební plán na míru.', 90, 150000
          ) WHERE NOT EXISTS (SELECT 1 FROM services)`).run();
       const has = await env.DB.prepare("SELECT 1 AS x FROM users WHERE role = 'trainer'").first();
       if (!has && env.TRAINER_EMAIL && env.TRAINER_PASSWORD) {
@@ -82,7 +82,7 @@ function ensureInit(env) {
 
 // ---------- helpers ----------
 const cfg = (env) => ({
-  currency: (env.CURRENCY || 'usd').toLowerCase(),
+  currency: (env.CURRENCY || 'czk').toLowerCase(),
   cancelHours: Number(env.CANCEL_HOURS || 24),
 });
 
@@ -134,14 +134,14 @@ const AUTH = 'auth', TRAINER = 'trainer';
 route('GET', '/api/config', null, async ({ env }) => { const c = cfg(env); return json({ currency: c.currency, cancelHours: c.cancelHours }); });
 
 route('POST', '/api/register', null, async ({ env, request, body }) => {
-  if (await isBlocked(env, request)) return fail(429, 'Too many attempts. Try again in a few minutes.');
+  if (await isBlocked(env, request)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
   await recordAttempt(env, request);
   const { name, email, password, phone } = body;
-  if (!name || !email || !password) return fail(400, 'Name, email and password are required.');
-  if (String(password).length < 8) return fail(400, 'Password must be at least 8 characters.');
-  if (!/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Enter a valid email.');
+  if (!name || !email || !password) return fail(400, 'Vyplňte jméno, e-mail a heslo.');
+  if (String(password).length < 8) return fail(400, 'Heslo musí mít alespoň 8 znaků.');
+  if (!/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Zadejte platný e-mail.');
   if (await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(String(email).trim()).first())
-    return fail(409, 'An account with that email already exists.');
+    return fail(409, 'Účet s tímto e-mailem už existuje.');
   const r = await env.DB.prepare('INSERT INTO users (name, email, phone, pass_hash) VALUES (?, ?, ?, ?)')
     .bind(String(name).trim(), String(email).trim(), phone || null, await hashPassword(String(password))).run();
   const cookie = await startSession(env, request, r.meta.last_row_id);
@@ -149,11 +149,11 @@ route('POST', '/api/register', null, async ({ env, request, body }) => {
 });
 
 route('POST', '/api/login', null, async ({ env, request, body }) => {
-  if (await isBlocked(env, request)) return fail(429, 'Too many attempts. Try again in a few minutes.');
+  if (await isBlocked(env, request)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
   const u = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(String(body.email || '').trim()).first();
   if (!u || !(await verifyPassword(String(body.password || ''), u.pass_hash))) {
     await recordAttempt(env, request);
-    return fail(401, 'Wrong email or password.');
+    return fail(401, 'Špatný e-mail nebo heslo.');
   }
   const cookie = await startSession(env, request, u.id);
   return json({ ok: true, role: u.role }, 200, { 'set-cookie': cookie });
@@ -169,9 +169,9 @@ route('GET', '/api/me', null, async ({ user }) => json({ user }));
 
 route('POST', '/api/me/password', AUTH, async ({ env, request, user, body }) => {
   const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
-  if (!(await verifyPassword(String(body.current || ''), u.pass_hash))) return fail(400, 'Your current password is not correct.');
+  if (!(await verifyPassword(String(body.current || ''), u.pass_hash))) return fail(400, 'Současné heslo není správné.');
   const min = user.role === 'trainer' ? 10 : 8;
-  if (String(body.next || '').length < min) return fail(400, `New password must be at least ${min} characters.`);
+  if (String(body.next || '').length < min) return fail(400, `Nové heslo musí mít alespoň ${min} znaků.`);
   const keep = await sha256Hex(parseCookies(request).sid || '');
   await env.DB.batch([
     env.DB.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').bind(await hashPassword(String(body.next)), user.id),
@@ -182,11 +182,11 @@ route('POST', '/api/me/password', AUTH, async ({ env, request, user, body }) => 
 
 route('POST', '/api/me/email', AUTH, async ({ env, user, body }) => {
   const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
-  if (!(await verifyPassword(String(body.current || ''), u.pass_hash))) return fail(400, 'Your current password is not correct.');
+  if (!(await verifyPassword(String(body.current || ''), u.pass_hash))) return fail(400, 'Současné heslo není správné.');
   const email = String(body.email || '').trim();
-  if (!/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Enter a valid email.');
+  if (!/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Zadejte platný e-mail.');
   if (await env.DB.prepare('SELECT id FROM users WHERE email = ? AND id != ?').bind(email, user.id).first())
-    return fail(409, 'That email is already used by another account.');
+    return fail(409, 'Tento e-mail už používá jiný účet.');
   await env.DB.prepare('UPDATE users SET email = ? WHERE id = ?').bind(email, user.id).run();
   return json({ ok: true });
 });
@@ -204,15 +204,15 @@ route('POST', '/api/bookings', AUTH, async ({ env, user, body }) => {
   const slotId = Number(body.slot_id), serviceId = Number(body.service_id);
   const slot = await env.DB.prepare('SELECT * FROM slots WHERE id = ?').bind(slotId).first();
   const service = await env.DB.prepare('SELECT * FROM services WHERE id = ? AND active = 1').bind(serviceId).first();
-  if (!slot || !service) return fail(400, 'Pick a valid time and session type.');
-  if (new Date(slot.starts_at) <= new Date()) return fail(400, 'That time has already passed.');
+  if (!slot || !service) return fail(400, 'Vyberte platný termín a typ tréninku.');
+  if (new Date(slot.starts_at) <= new Date()) return fail(400, 'Tento termín už uplynul.');
   try {
     // payment happens at the gym, so a booking is confirmed straight away
     const r = await env.DB.prepare(`INSERT INTO bookings (user_id, slot_id, service_id, amount_cents, status, payment_status)
       VALUES (?, ?, ?, ?, 'confirmed', 'at_gym')`).bind(user.id, slotId, serviceId, service.price_cents).run();
     return json({ ok: true, id: r.meta.last_row_id });
   } catch (e) {
-    if (/UNIQUE/i.test(String(e.message))) return fail(409, 'Sorry, that slot was just taken.');
+    if (/UNIQUE/i.test(String(e.message))) return fail(409, 'Tento termín už je bohužel obsazený.');
     throw e;
   }
 });
@@ -220,7 +220,7 @@ route('POST', '/api/bookings', AUTH, async ({ env, user, body }) => {
 route('GET', '/api/bookings/(\\d+)', AUTH, async ({ env, user, params }) => {
   const b = await env.DB.prepare(`${BOOKING_SELECT} WHERE b.id = ? AND (b.user_id = ? OR ? = 'trainer')`)
     .bind(Number(params[0]), user.id, user.role).first();
-  return b ? json(b) : fail(404, 'Not found');
+  return b ? json(b) : fail(404, 'Nenalezeno');
 });
 
 route('GET', '/api/my/bookings', AUTH, async ({ env, user }) => {
@@ -230,12 +230,12 @@ route('GET', '/api/my/bookings', AUTH, async ({ env, user }) => {
 route('POST', '/api/bookings/(\\d+)/cancel', AUTH, async ({ env, user, params }) => {
   const isTrainer = user.role === 'trainer';
   const b = await env.DB.prepare('SELECT b.*, s.starts_at FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.id = ?').bind(Number(params[0])).first();
-  if (!b || (!isTrainer && b.user_id !== user.id)) return fail(404, 'Booking not found.');
-  if (!['pending', 'confirmed'].includes(b.status)) return fail(400, 'Booking is already cancelled.');
+  if (!b || (!isTrainer && b.user_id !== user.id)) return fail(404, 'Rezervace nenalezena.');
+  if (!['pending', 'confirmed'].includes(b.status)) return fail(400, 'Rezervace je už zrušená.');
   const hoursLeft = (new Date(b.starts_at) - new Date()) / 3600000;
   const hours = cfg(env).cancelHours;
   if (!isTrainer && hoursLeft < hours)
-    return fail(400, `Online cancellation closes ${hours}h before the session. Please message your coach.`);
+    return fail(400, `Online zrušení je možné nejpozději ${hours} h před tréninkem. Napište prosím trenérovi.`);
   await env.DB.prepare(`UPDATE bookings SET status='cancelled', cancelled_by=?, updated_at=datetime('now') WHERE id = ?`)
     .bind(isTrainer ? 'trainer' : 'client', b.id).run();
   return json({ ok: true });
@@ -272,7 +272,7 @@ route('GET', '/api/admin/slots', TRAINER, async ({ env }) => {
 route('POST', '/api/admin/slots', TRAINER, async ({ env, body }) => {
   const starts = Array.isArray(body.starts) ? body.starts : [];
   const dur = Math.max(15, Math.min(240, Number(body.duration_min) || 60));
-  if (!starts.length || starts.length > 500) return fail(400, 'No times given.');
+  if (!starts.length || starts.length > 500) return fail(400, 'Nebyly zadány žádné termíny.');
   const now = new Date();
   const stmts = [];
   const seen = new Set();
@@ -291,7 +291,7 @@ route('POST', '/api/admin/slots', TRAINER, async ({ env, body }) => {
 route('DELETE', '/api/admin/slots/(\\d+)', TRAINER, async ({ env, params }) => {
   const id = Number(params[0]);
   if (await env.DB.prepare(`SELECT 1 AS x FROM bookings WHERE slot_id=? AND status IN ${ACTIVE}`).bind(id).first())
-    return fail(400, 'This slot is booked — cancel the booking first.');
+    return fail(400, 'Tento termín je rezervovaný, nejdřív zrušte rezervaci.');
   await env.DB.prepare('DELETE FROM slots WHERE id = ?').bind(id).run();
   return json({ ok: true });
 });
@@ -301,7 +301,7 @@ route('GET', '/api/admin/services', TRAINER, async ({ env }) =>
 
 route('POST', '/api/admin/services', TRAINER, async ({ env, body }) => {
   const { id, name, description, duration_min, price_cents, active } = body;
-  if (!name || !(Number(price_cents) >= 50)) return fail(400, 'Name and a price of at least 0.50 are required.');
+  if (!name || !(Number(price_cents) >= 50)) return fail(400, 'Název a cena (alespoň 0,50) jsou povinné.');
   const vals = [String(name), description || '', Number(duration_min) || 60, Math.round(Number(price_cents)), active === false ? 0 : 1];
   if (id) await env.DB.prepare('UPDATE services SET name=?, description=?, duration_min=?, price_cents=?, active=? WHERE id=?').bind(...vals, Number(id)).run();
   else await env.DB.prepare('INSERT INTO services (name, description, duration_min, price_cents, active) VALUES (?,?,?,?,?)').bind(...vals).run();
@@ -316,14 +316,14 @@ route('GET', '/api/admin/clients', TRAINER, async ({ env }) =>
 
 route('GET', '/api/admin/clients/(\\d+)/plan', TRAINER, async ({ env, params }) => {
   const u = await env.DB.prepare("SELECT id, name, email FROM users WHERE id = ? AND role='client'").bind(Number(params[0])).first();
-  if (!u) return fail(404, 'Client not found');
+  if (!u) return fail(404, 'Klient nenalezen');
   const p = await env.DB.prepare('SELECT data, updated_at FROM plans WHERE user_id = ?').bind(u.id).first();
   return json({ client: u, plan: p ? JSON.parse(p.data) : null, updated_at: p ? p.updated_at : null });
 });
 
 route('PUT', '/api/admin/clients/(\\d+)/plan', TRAINER, async ({ env, params, body: p }) => {
   const u = await env.DB.prepare("SELECT id FROM users WHERE id = ? AND role='client'").bind(Number(params[0])).first();
-  if (!u) return fail(404, 'Client not found');
+  if (!u) return fail(404, 'Klient nenalezen');
   const clean = {
     title: String(p.title || 'Training plan').slice(0, 120),
     goal: String(p.goal || '').slice(0, 300),
@@ -378,16 +378,16 @@ export default {
         const m = url.pathname.match(r.re);
         if (!m || r.method !== request.method) continue;
         const user = await currentUser(env, request);
-        if (r.guard === AUTH && !user) return secure(fail(401, 'Please log in.'));
-        if (r.guard === TRAINER && !(user && user.role === 'trainer')) return secure(fail(user ? 403 : 401, user ? 'Trainer only.' : 'Please log in.'));
+        if (r.guard === AUTH && !user) return secure(fail(401, 'Přihlaste se prosím.'));
+        if (r.guard === TRAINER && !(user && user.role === 'trainer')) return secure(fail(user ? 403 : 401, user ? 'Pouze pro trenéra.' : 'Přihlaste se prosím.'));
         const hasBody = request.method === 'POST' || request.method === 'PUT';
         const body = hasBody ? await request.json().catch(() => ({})) : {};
         return secure(await r.handler({ env, request, url, user, body, params: m.slice(1) }));
       }
-      return secure(fail(404, 'Not found'));
+      return secure(fail(404, 'Nenalezeno'));
     } catch (e) {
       console.error(e);
-      return secure(fail(500, 'Server error. Please try again.'));
+      return secure(fail(500, 'Chyba serveru. Zkuste to prosím znovu.'));
     }
   },
 };
