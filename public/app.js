@@ -78,8 +78,8 @@ const HOURS = { 0: ['08:00', '20:00'], 1: ['06:00', '22:00'], 2: ['06:00', '22:0
 function tabsFor() {
   if (!ME) return [['#/', 'home', 'Domů'], ['#/programs', 'star', 'Programy'], ['#/register', 'calendar', 'Rezervovat'], ['#/login', 'login', 'Přihlášení']];
   if (ME.role === 'trainer') return [['#/admin', 'grid', 'Přehled'], ['#/admin/schedule', 'calendar', 'Rozvrh'],
-    ['#/admin/clients', 'users', 'Klienti'], ['#/admin/services', 'tag', 'Služby']];
-  return [['#/home', 'home', 'Domů'], ['#/book', 'calendar', 'Rezervovat'], ['#/bookings', 'ticket', 'Termíny'], ['#/plan', 'dumbbell', 'Plán']];
+    ['#/admin/clients', 'users', 'Klienti'], ['#/admin/chat', 'chat', 'Zprávy'], ['#/admin/services', 'tag', 'Služby']];
+  return [['#/home', 'home', 'Domů'], ['#/book', 'calendar', 'Rezervovat'], ['#/bookings', 'ticket', 'Termíny'], ['#/plan', 'dumbbell', 'Plán'], ['#/chat', 'chat', 'Zprávy']];
 }
 function renderTabbar() {
   const bar = $('#tabbar');
@@ -91,7 +91,7 @@ function renderTabbar() {
     bar.style.setProperty('--n', tabs.length);
     // On phones/tablets this is the floating bottom bar; on computers the same element becomes the side menu
     bar.innerHTML = `<a href="#/" class="side-brand">NÁVRH</a><span class="bubble"></span>` + tabs.map(([h, ic, t]) =>
-      `<a href="${h}" class="tab-item">${icon(ic)}<span>${t}</span></a>`).join('') +
+      `<a href="${h}" class="tab-item">${icon(ic)}<span>${t}</span>${ic === 'chat' ? '<b class="tab-badge" hidden></b>' : ''}</a>`).join('') +
       (ME ? `<div class="side-foot"><span class="row-ico">${esc(ME.name.trim()[0] || '?').toUpperCase()}</span>
         <span class="row-txt"><b>${esc(ME.name)}</b><small>${ME.role === 'trainer' ? 'Správce' : 'Klient'}</small></span>
         <a href="#logout" class="side-out" title="Odhlásit se" aria-label="Odhlásit se">${icon('logout')}</a></div>` : '');
@@ -111,6 +111,7 @@ function renderTabbar() {
   }
   $('#top-out').hidden = !ME;
   $('#top-out').innerHTML = icon('logout');
+  paintBadges();
 }
 
 // ---------- nav ----------
@@ -119,8 +120,8 @@ function renderNav() {
   const links = !ME
     ? [['#/', 'Domů'], ['#/programs', 'Programy'], ['#/results', 'Výsledky'], ['#/contact', 'Kontakt'], ['#/login', 'Přihlášení']]
     : ME.role === 'trainer'
-      ? [['#/admin', 'Přehled'], ['#/admin/schedule', 'Rozvrh'], ['#/admin/clients', 'Klienti a plány'], ['#/admin/services', 'Služby'], ['#logout', 'Odhlásit se']]
-      : [['#/home', 'Domů'], ['#/book', 'Rezervovat'], ['#/bookings', 'Moje rezervace'], ['#/plan', 'Můj plán'], ['#logout', 'Odhlásit se']];
+      ? [['#/admin', 'Přehled'], ['#/admin/schedule', 'Rozvrh'], ['#/admin/clients', 'Klienti a plány'], ['#/admin/chat', 'Zprávy'], ['#/admin/services', 'Služby'], ['#logout', 'Odhlásit se']]
+      : [['#/home', 'Domů'], ['#/book', 'Rezervovat'], ['#/bookings', 'Moje rezervace'], ['#/plan', 'Můj plán'], ['#/chat', 'Zprávy'], ['#logout', 'Odhlásit se']];
   const cur = location.hash || '#/';
   $('#nav-links').innerHTML = links
     .map(([h, t]) => `<a href="${h}" class="${cur.split('?')[0] === h ? 'active' : ''}">${t}</a>`).join('');
@@ -142,7 +143,8 @@ const routes = [
   [/^\/login$/, viewLogin], [/^\/register$/, viewRegister],
   [/^\/privacy$/, viewPrivacy], [/^\/terms$/, viewTerms], [/^\/cookies$/, viewCookies], [/^\/provozovatel$/, viewContact],
   [/^\/home$/, viewClientHome, 'client'], [/^\/book$/, viewBook, 'client'],
-  [/^\/bookings$/, viewMyBookings, 'client'], [/^\/plan$/, viewMyPlan, 'client'],
+  [/^\/bookings$/, viewMyBookings, 'client'], [/^\/plan$/, viewMyPlan, 'client'], [/^\/chat$/, viewChat, 'client'],
+  [/^\/admin\/chat$/, viewChatList, 'trainer'], [/^\/admin\/chat\/(\d+)$/, viewChatAdmin, 'trainer'],
   [/^\/admin$/, viewAdmin, 'trainer'], [/^\/admin\/schedule$/, viewSchedule, 'trainer'],
   [/^\/admin\/clients$/, viewClients, 'trainer'], [/^\/admin\/clients\/(\d+)$/, viewPlanEditor, 'trainer'],
   [/^\/admin\/services$/, viewServices, 'trainer'],
@@ -158,7 +160,7 @@ async function router() {
     if (role === 'trainer' && ME.role !== 'trainer') { location.hash = '#/home'; return; }
     if (role === 'client' && ME.role === 'trainer') { location.hash = '#/admin'; return; }
     window.scrollTo(0, 0);
-    app.onclick = null; app.oninput = null; window.onbeforeunload = null;
+    app.onclick = null; app.oninput = null; window.onbeforeunload = null; clearInterval(CHAT_TIMER); window.onresize = null;
     try { await fn(...m.slice(1), params); }
     catch (e) { app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
     return;
@@ -209,6 +211,7 @@ async function viewHome(scrollTo) {
 function afterLogin() {
   const next = sessionStorage.getItem('after'); sessionStorage.removeItem('after');
   location.hash = next || (ME.role === 'trainer' ? '#/admin' : '#/home');
+  refreshUnread();
 }
 function viewLogin() {
   if (ME) return afterLogin();
@@ -298,7 +301,7 @@ function passwordCard() {
       Souhlas můžete kdykoli odvolat; trenér pak údaje o zdraví z plánu odstraní.</p>
       <div id="health-state"></div></div>` : ''}
     ${ME.role === 'client' ? `<form class="card section" id="del"><h3 style="margin-bottom:8px">Vaše data</h3>
-      <p class="muted">Podle GDPR si můžete stáhnout všechny své údaje nebo smazat účet. Smazání je nevratné a odstraní i vaše rezervace a cvičební plán. <a href="#/privacy" class="accent">Ochrana osobních údajů</a></p>
+      <p class="muted">Podle GDPR si můžete stáhnout všechny své údaje nebo smazat účet. Smazání je nevratné a odstraní i vaše rezervace, cvičební plán a zprávy. <a href="#/privacy" class="accent">Ochrana osobních údajů</a></p>
       <button type="button" class="btn ghost sm" id="export">Stáhnout moje data</button>
       <div class="field" style="margin-top:16px;max-width:360px"><label>Heslo pro potvrzení smazání</label><input name="current" type="password" required autocomplete="current-password"></div>
       <p class="error"></p><button class="btn danger sm" type="submit">Smazat účet</button></form>` : ''}`;
@@ -344,6 +347,90 @@ function bindPasswordCard() {
   });
 }
 
+// ---------- chat (text only, one conversation per client with the trainer) ----------
+let CHAT_TIMER = null, UNREAD = 0;
+async function refreshUnread() {
+  if (!ME) { UNREAD = 0; } else { try { UNREAD = (await api('/api/chat/unread')).unread; } catch { return; } }
+  paintBadges();
+}
+function paintBadges() { $$('.tab-badge').forEach((b) => { b.hidden = !UNREAD; b.textContent = UNREAD > 9 ? '9+' : UNREAD; }); }
+const msgTime = (m) => { const d = new Date(m.created_at.replace(' ', 'T') + 'Z');
+  return (d.toDateString() === new Date().toDateString() ? '' : d.toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric' }) + ' ') + fmtTime(d); };
+// shared conversation screen; `me` is the sender value of the person looking at it
+function chatScreen({ head, notice, me, load, send }) {
+  app.innerHTML = `<div class="chat-wrap">${head}${notice || ''}
+    <div class="card chat-box"><div class="chat-list" id="msgs"></div>
+      <form class="chat-form" id="cf"><textarea name="body" rows="1" maxlength="2000" placeholder="Napište zprávu…" required></textarea>
+        <button class="btn" type="submit">Odeslat</button></form></div></div>`;
+  // the conversation box fills the screen down to the bottom tab bar (phones) or the window edge (computers)
+  const fit = () => {
+    const box = $('.chat-box'), bar = $('#tabbar'); if (!box) return;
+    const barTop = bar && getComputedStyle(bar).position === 'fixed' && bar.getBoundingClientRect().top > innerHeight / 2 ? bar.getBoundingClientRect().top : innerHeight;
+    const top = box.getBoundingClientRect().top + scrollY;
+    box.style.height = Math.max(200, Math.min(760, barTop - top - 16)) + "px";
+  };
+  window.scrollTo(0, 0); fit(); window.onresize = fit;
+  let lastKey = '';
+  const draw = (msgs) => {
+    const key = msgs.length + ':' + (msgs.at(-1)?.id || 0) + ':' + msgs.filter((m) => m.read_at).length;
+    if (key === lastKey) return; lastKey = key;
+    const box = $('#msgs'); const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    box.innerHTML = msgs.length ? msgs.map((m) => `<div class="msg ${m.sender === me ? 'mine' : 'theirs'}"><p>${esc(m.body)}</p>
+        <small>${msgTime(m)}${m.sender === me && m.read_at ? ' · přečteno' : ''}</small></div>`).join('')
+      : '<p class="muted chat-empty">Zatím žádné zprávy. Napište první.</p>';
+    if (atBottom || !box.dataset.ready) box.scrollTop = box.scrollHeight;
+    box.dataset.ready = '1';
+  };
+  const tick = async () => { try { draw(await load()); refreshUnread(); } catch { /* offline: try again later */ } };
+  tick(); CHAT_TIMER = setInterval(() => { if (!document.hidden) tick(); }, 5000);
+  const ta = $('#cf textarea');
+  ta.oninput = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; };
+  ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#cf').requestSubmit(); } };
+  onSubmit($('#cf'), async (d) => {
+    const r = await send(d.body); $('#cf').reset(); ta.style.height = 'auto';
+    $('#msgs').dataset.ready = ''; draw(r.messages); ta.focus();
+  });
+}
+function viewChat() {
+  chatScreen({
+    me: 'client',
+    head: `<div class="page-head"><div><h1>Zprávy</h1><p class="muted">Napište trenérovi dotaz, omluvu nebo cokoli k tréninku.</p></div></div>`,
+    notice: ME.health_consent_at ? '' : '<p class="chat-note">Informace o svém zdraví sem pište, jen pokud jste udělili souhlas v části <a href="#/home">Účet → Údaje o zdraví</a>.</p>',
+    load: async () => (await api('/api/chat')).messages,
+    send: (body) => api('/api/chat', { method: 'POST', body: { body } }),
+  });
+}
+async function viewChatAdmin(id) {
+  const first = await api(`/api/admin/chats/${id}`);
+  const c = first.client;
+  chatScreen({
+    me: 'trainer',
+    head: `<div class="page-head"><div><a href="#/admin/chat" class="muted">← Zprávy</a><h1>${esc(c.name)}</h1><p class="muted">${esc(c.email)} · <a class="accent" href="#/admin/clients/${c.id}">Plán cvičení</a></p></div></div>`,
+    notice: c.health_consent_at ? '' : '<p class="chat-note">Klient nedal souhlas se zpracováním údajů o zdraví. Pokud vám o zdraví napíše, požádejte ho nejdřív o souhlas v aplikaci a údaje nezapisujte do plánu.</p>',
+    load: async () => (await api(`/api/admin/chats/${id}`)).messages,
+    send: (body) => api(`/api/admin/chats/${id}`, { method: 'POST', body: { body } }),
+  });
+}
+async function viewChatList() {
+  const list = await api('/api/admin/chats');
+  app.innerHTML = `
+    <div class="page-head"><div><h1>Zprávy</h1><p class="muted">Konverzace s klienty. Nepřečtené jsou nahoře.</p></div>
+      <input id="q" placeholder="Hledat klienty…" style="max-width:280px"></div>
+    <div class="card" id="cl"></div>`;
+  const draw = (q = '') => {
+    const rows = list.filter((c) => (c.name + c.email).toLowerCase().includes(q.toLowerCase()))
+      .sort((a, b) => (b.unread > 0) - (a.unread > 0));
+    $('#cl').innerHTML = rows.length ? rows.map((c) => `
+      <a class="list-item chat-row" href="#/admin/chat/${c.id}"><div><h3>${esc(c.name)}${c.unread ? ` <span class="badge warn">${c.unread} nové</span>` : ''}</h3>
+        <span class="muted">${c.last_body ? (c.last_sender === 'trainer' ? 'Vy: ' : '') + esc(c.last_body.slice(0, 90)) : 'Zatím žádné zprávy'}</span></div>
+        <span class="muted" style="flex:0 0 auto">${c.last_at ? msgTime({ created_at: c.last_at }) : ''}</span></a>`).join('')
+      : '<div class="empty">Zatím žádní klienti.</div>';
+  };
+  $('#q').oninput = (e) => draw(e.target.value);
+  draw();
+  refreshUnread();
+}
+
 // ---------- legal pages (GDPR, terms, cookies) ----------
 // Highlighted [doplňte: …] parts must be filled in by the operator before going live.
 const LEGAL_DATE = '7. 12. 2026';
@@ -376,6 +463,7 @@ function viewPrivacy() {
       <li><b>Údaje o účtu:</b> jméno, e-mail, telefon (nepovinný) a heslo. Heslo ukládáme jen jako zabezpečený otisk (PBKDF2 se solí), samotné heslo nikdo nevidí.</li>
       <li><b>Rezervace:</b> zvolené termíny a služby, jejich historie a zrušení.</li>
       <li><b>Cvičební plán:</b> cviky, cíle a poznámky, které vám napíše trenér.</li>
+      <li><b>Zprávy:</b> text zpráv mezi vámi a trenérem, čas odeslání a přečtení. Vidíte je jen vy a trenér.</li>
       <li><b>Ověření věku:</b> datum narození při registraci jen zkontrolujeme a neukládáme. Uložíme pouze datum, kdy ověření proběhlo.</li>
       <li><b>Záznamy o souhlasech:</b> kdy jste přijali obchodní podmínky a kdy jste udělili, případně odvolali souhlas se zpracováním údajů o zdraví.</li>
       <li><b>Technické údaje:</b> IP adresa při registraci a při neúspěšném přihlášení (ochrana proti hádání hesel a zneužití, mažeme ji po 15 minutách) a přihlašovací cookie.
@@ -384,7 +472,7 @@ function viewPrivacy() {
     <p><b>Co je povinné:</b> jméno, e-mail, heslo a datum narození jsou nutné k vytvoření účtu a uzavření smlouvy, bez nich se zaregistrovat ani rezervovat nelze. Telefon a údaje o zdraví jsou dobrovolné.</p>
     <h2>3. Proč a na jakém právním základě</h2>
     <ul>
-      <li>Vedení účtu, rezervace a cvičební plán: plnění smlouvy (čl. 6 odst. 1 písm. b GDPR).</li>
+      <li>Vedení účtu, rezervace, cvičební plán a zprávy s trenérem: plnění smlouvy (čl. 6 odst. 1 písm. b GDPR).</li>
       <li>Zabezpečení a ochrana před zneužitím: oprávněný zájem (čl. 6 odst. 1 písm. f GDPR).</li>
       <li>Ověření, že je klientovi alespoň 18 let: oprávněný zájem uzavírat smlouvy jen se zletilými (čl. 6 odst. 1 písm. f GDPR).</li>
       <li>Zákonné povinnosti, např. účetnictví u plateb na místě: čl. 6 odst. 1 písm. c GDPR.</li>
@@ -393,7 +481,7 @@ function viewPrivacy() {
     <p>Údaje nepoužíváme k reklamě, neprodáváme je a nesledujeme vás.</p>
     <p><b>Automatizované rozhodování:</b> jediné automatické rozhodnutí je kontrola věku při registraci. Pokud ze zadaného data narození vyjde věk pod 18 let, registraci nelze dokončit. Pokud si myslíte, že jde o chybu, napište nám a posoudíme to osobně. Jinak automatizované rozhodování ani profilování nepoužíváme.</p>
     <h2>4. Jak dlouho údaje uchováváme</h2>
-    <p>Po dobu existence vašeho účtu. Když účet smažete, okamžitě odstraníme účet, rezervace i cvičební plán. Záznamy o neúspěšném přihlášení mažeme po 15 minutách. Účet, který 3 roky nepoužijete (nepřihlásíte se a nemáte žádný trénink), trenér smaže i s rezervacemi a cvičebním plánem.</p>
+    <p>Po dobu existence vašeho účtu. Když účet smažete, okamžitě odstraníme účet, rezervace, cvičební plán i zprávy. Záznamy o neúspěšném přihlášení mažeme po 15 minutách. Účet, který 3 roky nepoužijete (nepřihlásíte se a nemáte žádný trénink), trenér smaže i s rezervacemi a cvičebním plánem.</p>
     <h2>5. Kdo s údaji pracuje</h2>
     <p>Údaje vidí jen trenér (provozovatel). Aplikace běží na serverech společnosti Cloudflare, Inc., která pro nás zajišťuje hosting a databázi jako zpracovatel. Cloudflare může údaje zpracovávat i mimo EU; předání je chráněno rámcem EU–USA pro ochranu údajů (Data Privacy Framework) a standardními smluvními doložkami. Jiným osobám údaje nepředáváme, ledaže to vyžaduje zákon.</p>
     <h2>6. Vaše práva</h2>
@@ -670,7 +758,7 @@ async function viewClientHome() {
     <div class="card panel">
       ${navRow('dumbbell', plan ? esc(plan.title) : 'Můj plán', plan ? `${plan.days.length} ${plural(plan.days.length, 'tréninkový den', 'tréninkové dny', 'tréninkových dnů')}${plan.goal ? ' · ' + esc(plan.goal) : ''}` : 'Trenér ho brzy zveřejní', '#/plan')}
       ${navRow('ticket', 'Moje rezervace', `Potvrzeno: ${bookings.filter((b) => b.status === 'confirmed').length}`, '#/bookings')}
-      ${navRow('chat', 'Napsat trenérovi', 'Dotazy? Napište zprávu', 'mailto:coach@coachalex.com')}
+      ${navRow('chat', 'Napsat trenérovi', UNREAD ? `Nové zprávy: ${UNREAD}` : 'Dotazy? Napište zprávu', '#/chat')}
     </div>
     </section></div>
     ${passwordCard()}
@@ -1067,7 +1155,9 @@ if (matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').mat
 async function loadMe() { ME = (await api('/api/me')).user; }
 (async () => {
   [CONFIG] = await Promise.all([api('/api/config'), loadMe()]);
+  await refreshUnread();
   router();
   cookieNotice();
+  setInterval(() => { if (!document.hidden) refreshUnread(); }, 30000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 })();

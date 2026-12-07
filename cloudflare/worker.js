@@ -57,6 +57,12 @@ const SCHEMA = [
     user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, data TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
   `CREATE TABLE IF NOT EXISTS attempts (ip TEXT NOT NULL, ts INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS attempts_ip ON attempts(ip)`,
+  // chat: one conversation per client, between that client and the trainer
+  `CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sender TEXT NOT NULL CHECK (sender IN ('client','trainer')), body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), read_at TEXT)`,
+  `CREATE INDEX IF NOT EXISTS messages_client ON messages(client_id, id)`,
 ];
 let ready = null;
 function ensureInit(env) {
@@ -166,6 +172,7 @@ async function deleteClient(env, id) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM bookings WHERE user_id = ?').bind(id),
     env.DB.prepare('DELETE FROM plans WHERE user_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM messages WHERE client_id = ?').bind(id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
     env.DB.prepare("DELETE FROM users WHERE id = ? AND role = 'client'").bind(id),
   ]);
@@ -270,7 +277,8 @@ route('GET', '/api/me/export', AUTH, async ({ env, user }) => {
   const bookings = (await env.DB.prepare(`SELECT b.id, b.status, b.cancelled_by, b.amount_cents, b.created_at, s.starts_at, s.ends_at, sv.name AS service
     FROM bookings b JOIN slots s ON s.id = b.slot_id JOIN services sv ON sv.id = b.service_id WHERE b.user_id = ? ORDER BY s.starts_at`).bind(user.id).all()).results;
   const p = await env.DB.prepare('SELECT data, updated_at FROM plans WHERE user_id = ?').bind(user.id).first();
-  return json({ exported_at: new Date().toISOString(), account, bookings, workout_plan: p ? { ...JSON.parse(p.data), updated_at: p.updated_at } : null },
+  const messages = (await env.DB.prepare('SELECT sender, body, created_at, read_at FROM messages WHERE client_id = ? ORDER BY id').bind(user.id).all()).results;
+  return json({ exported_at: new Date().toISOString(), account, bookings, workout_plan: p ? { ...JSON.parse(p.data), updated_at: p.updated_at } : null, messages },
     200, { 'content-disposition': 'attachment; filename="navrh-moje-data.json"' });
 });
 
@@ -409,13 +417,64 @@ route('POST', '/api/admin/services', TRAINER, async ({ env, body }) => {
   return json({ ok: true });
 });
 
+// ---------- chat (text only, one thread per client) ----------
+const MSG_MAX = 2000;
+const thread = async (env, clientId) => (await env.DB.prepare(
+  'SELECT * FROM (SELECT id, sender, body, created_at, read_at FROM messages WHERE client_id = ? ORDER BY id DESC LIMIT 300) ORDER BY id').bind(clientId).all()).results;
+async function sendMessage(env, clientId, sender, body) {
+  const text = String(body.body || '').trim();
+  if (!text) return fail(400, 'Napište zprávu.');
+  if (text.length > MSG_MAX) return fail(400, `Zpráva může mít nejvýše ${MSG_MAX} znaků.`);
+  // simple flood protection: at most 60 messages per hour from one side of a conversation
+  const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE client_id = ? AND sender = ? AND created_at > datetime('now', '-1 hour')").bind(clientId, sender).first();
+  if (recent.n >= 60) return fail(429, 'Příliš mnoho zpráv. Zkuste to prosím později.');
+  await env.DB.prepare('INSERT INTO messages (client_id, sender, body) VALUES (?, ?, ?)').bind(clientId, sender, text).run();
+  return json({ ok: true, messages: await thread(env, clientId) });
+}
+const markRead = (env, clientId, from) => env.DB.prepare("UPDATE messages SET read_at = datetime('now') WHERE client_id = ? AND sender = ? AND read_at IS NULL").bind(clientId, from).run();
+
+route('GET', '/api/chat/unread', AUTH, async ({ env, user }) => {
+  const r = user.role === 'trainer'
+    ? await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE sender = 'client' AND read_at IS NULL").first()
+    : await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE client_id = ? AND sender = 'trainer' AND read_at IS NULL").bind(user.id).first();
+  return json({ unread: r.n });
+});
+route('GET', '/api/chat', AUTH, async ({ env, user }) => {
+  if (user.role !== 'client') return fail(400, 'Jen pro klienty.');
+  await markRead(env, user.id, 'trainer');
+  return json({ messages: await thread(env, user.id) });
+});
+route('POST', '/api/chat', AUTH, async ({ env, user, body }) => {
+  if (user.role !== 'client') return fail(400, 'Jen pro klienty.');
+  return sendMessage(env, user.id, 'client', body);
+});
+route('GET', '/api/admin/chats', TRAINER, async ({ env }) =>
+  json((await env.DB.prepare(`SELECT u.id, u.name, u.email, u.health_consent_at,
+      (SELECT body FROM messages m WHERE m.client_id = u.id ORDER BY m.id DESC LIMIT 1) AS last_body,
+      (SELECT sender FROM messages m WHERE m.client_id = u.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
+      (SELECT MAX(created_at) FROM messages m WHERE m.client_id = u.id) AS last_at,
+      (SELECT COUNT(*) FROM messages m WHERE m.client_id = u.id AND m.sender = 'client' AND m.read_at IS NULL) AS unread
+    FROM users u WHERE u.role = 'client' ORDER BY last_at IS NULL, last_at DESC, u.name`).all()).results));
+route('GET', '/api/admin/chats/(\\d+)', TRAINER, async ({ env, params }) => {
+  const c = await env.DB.prepare("SELECT id, name, email, health_consent_at FROM users WHERE id = ? AND role = 'client'").bind(Number(params[0])).first();
+  if (!c) return fail(404, 'Klient nenalezen');
+  await markRead(env, c.id, 'client');
+  return json({ client: c, messages: await thread(env, c.id) });
+});
+route('POST', '/api/admin/chats/(\\d+)', TRAINER, async ({ env, params, body }) => {
+  const c = await env.DB.prepare("SELECT id FROM users WHERE id = ? AND role = 'client'").bind(Number(params[0])).first();
+  if (!c) return fail(404, 'Klient nenalezen');
+  return sendMessage(env, c.id, 'trainer', body);
+});
+
 route('GET', '/api/admin/clients', TRAINER, async ({ env }) =>
   json((await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.created_at, u.health_consent_at,
       (SELECT COUNT(*) FROM bookings b WHERE b.user_id=u.id AND b.status='confirmed') AS sessions,
       (SELECT updated_at FROM plans p WHERE p.user_id=u.id) AS plan_updated,
       -- last activity: latest of sign-up, last login and last booked training (logins last at most 30 days)
       MAX(u.created_at, COALESCE(u.last_login_at, ''),
-          COALESCE((SELECT MAX(replace(substr(s.starts_at, 1, 19), 'T', ' ')) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.user_id = u.id), '')) AS last_active
+          COALESCE((SELECT MAX(replace(substr(s.starts_at, 1, 19), 'T', ' ')) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.user_id = u.id), ''),
+          COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.client_id = u.id AND m.sender = 'client'), '')) AS last_active
     FROM users u WHERE u.role='client' ORDER BY u.name`).all()).results));
 
 route('GET', '/api/admin/clients/(\\d+)/plan', TRAINER, async ({ env, params }) => {

@@ -459,3 +459,27 @@ input, select, textarea { box-shadow: inset 0 3px 7px rgba(0,0,0,.65); }
 
 /* health data consent (GDPR art. 9) */
 .health-warn { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: rgba(255,190,60,.12); color: #ffc04a; font-size: 14px; line-height: 1.5; max-width: 640px; }
+
+/* ===== chat ===== */
+.chat-wrap { display: flex; flex-direction: column; }
+.chat-box { display: flex; flex-direction: column; padding: 0; overflow: hidden; height: min(68vh, 680px); }
+.chat-list { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+.msg { max-width: min(78%, 560px); }
+.msg p { margin: 0; padding: 10px 14px; border-radius: 16px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+.msg small { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.msg.theirs { align-self: flex-start; }
+.msg.theirs p { background: #262626; border-bottom-left-radius: 4px; }
+.msg.mine { align-self: flex-end; text-align: right; }
+.msg.mine p { background: var(--accent); color: var(--on-accent); border-bottom-right-radius: 4px; text-align: left; }
+.chat-empty { margin: auto; text-align: center; }
+.chat-form { display: flex; gap: 10px; align-items: flex-end; padding: 12px; border-top: 1px solid var(--line); }
+.chat-form textarea { resize: none; min-height: 44px; max-height: 160px; }
+.chat-form .btn { flex: 0 0 auto; }
+.chat-note { margin: 0 0 14px; padding: 10px 12px; border-radius: 10px; background: rgba(255,190,60,.12); color: #ffc04a; font-size: 14px; line-height: 1.5; }
+.chat-note a { color: inherit; }
+.chat-row { color: inherit; text-decoration: none; }
+.chat-row h3 { display: flex; align-items: center; gap: 8px; }
+.tab-badge { position: absolute; top: 6px; left: calc(50% + 6px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+  background: #ef4444; color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; z-index: 2; }
+.tab-item.active .tab-badge { display: none; }
+@media (min-width: 1024px) { .authed .tab-badge { position: static; margin-left: auto; } }
