@@ -140,7 +140,7 @@ const routes = [
   [/^\/$/, viewHome], [/^\/programs$/, () => viewHome('programs')], [/^\/results$/, () => viewHome('results')],
   [/^\/contact$/, () => viewHome('contact')],
   [/^\/login$/, viewLogin], [/^\/register$/, viewRegister],
-  [/^\/privacy$/, viewPrivacy], [/^\/terms$/, viewTerms], [/^\/cookies$/, viewCookies],
+  [/^\/privacy$/, viewPrivacy], [/^\/terms$/, viewTerms], [/^\/cookies$/, viewCookies], [/^\/provozovatel$/, viewContact],
   [/^\/home$/, viewClientHome, 'client'], [/^\/book$/, viewBook, 'client'],
   [/^\/bookings$/, viewMyBookings, 'client'], [/^\/plan$/, viewMyPlan, 'client'],
   [/^\/admin$/, viewAdmin, 'trainer'], [/^\/admin\/schedule$/, viewSchedule, 'trainer'],
@@ -321,14 +321,28 @@ function bindPasswordCard() {
 // Highlighted [doplňte: …] parts must be filled in by the operator before going live.
 const LEGAL_DATE = '7. 12. 2026';
 const FILL = (t) => `<span class="fill">[doplňte: ${t}]</span>`;
-const OPERATOR = `${FILL('jméno a příjmení nebo název firmy')}, IČO ${FILL('IČO')}, sídlo ${FILL('adresa')}, e-mail ${FILL('kontaktní e-mail')}, telefon ${FILL('telefon')}`;
+// TODO: fill in the operator's real details here, once. Every legal page, the contact page and the
+// booking confirmation read them from this one place. Empty values show a yellow [doplňte: …] placeholder.
+const OP = {
+  name: '',      // jméno a příjmení podnikatele, nebo název firmy
+  ico: '',       // IČO
+  dic: '',       // DIČ, jen pokud je provozovatel plátce DPH
+  address: '',   // sídlo / místo podnikání
+  register: '',  // zápis v rejstříku, např. živnostenský rejstřík nebo spisová značka v obchodním rejstříku
+  tradeOffice: '', // živnostenský úřad, který vydal oprávnění
+  gym: '',       // adresa posilovny, kde tréninky probíhají
+  email: '',     // kontaktní e-mail
+  phone: '',     // kontaktní telefon
+};
+const opv = (key, label) => (OP[key] ? esc(OP[key]) : FILL(label));
+const OPERATOR = () => `${opv('name', 'jméno a příjmení nebo název firmy')}, IČO ${opv('ico', 'IČO')}, sídlo ${opv('address', 'adresa')}, e-mail ${opv('email', 'kontaktní e-mail')}, telefon ${opv('phone', 'telefon')}`;
 const legalPage = (title, body) => `<article class="legal"><h1>${title}</h1><p class="muted">Účinné od ${LEGAL_DATE}</p>${body}</article>`;
 
 function viewPrivacy() {
   app.innerHTML = legalPage('Zásady ochrany osobních údajů', `
     <p>Vaše údaje chráníme a používáme jen k tomu, abyste si mohli rezervovat tréninky a vidět svůj cvičební plán. Níže najdete, co přesně zpracováváme a jaká máte práva podle nařízení EU 2016/679 (GDPR) a zákona č. 110/2019 Sb.</p>
     <h2>1. Kdo je správce</h2>
-    <p>${OPERATOR}.</p>
+    <p>${OPERATOR()}.</p>
     <h2>2. Jaké údaje zpracováváme</h2>
     <ul>
       <li><b>Údaje o účtu:</b> jméno, e-mail, telefon (nepovinný) a heslo. Heslo ukládáme jen jako zabezpečený otisk (PBKDF2 se solí), samotné heslo nikdo nevidí.</li>
@@ -356,7 +370,7 @@ function viewPrivacy() {
       <li><b>Omezení zpracování, námitka</b> proti zpracování na základě oprávněného zájmu a <b>odvolání souhlasu</b>.</li>
       <li><b>Stížnost</b> u Úřadu pro ochranu osobních údajů, Pplk. Sochora 27, 170 00 Praha 7, www.uoou.cz.</li>
     </ul>
-    <p>Žádosti vyřídíme bez zbytečného odkladu, nejpozději do 1 měsíce. Pište na ${FILL('kontaktní e-mail')}.</p>
+    <p>Žádosti vyřídíme bez zbytečného odkladu, nejpozději do 1 měsíce. Pište na ${opv('email', 'kontaktní e-mail')}.</p>
     <h2>7. Zabezpečení</h2>
     <p>Spojení je šifrované (HTTPS), hesla ukládáme jen jako otisk, opakované pokusy o přihlášení blokujeme, prohlížeči posíláme bezpečnostní hlavičky a ke klientským údajům má přístup jen trenér.</p>
     <h2>8. Cookies</h2>
@@ -368,7 +382,7 @@ function viewPrivacy() {
 function viewTerms() { app.innerHTML = legalPage('Obchodní podmínky', termsBody()); }
 const termsBody = () => `
     <h2>1. Úvodní ustanovení</h2>
-    <p>Tyto podmínky upravují používání rezervační aplikace Návrh a poskytování tréninkových služeb provozovatelem: ${OPERATOR}. Vztahy, které tyto podmínky neupravují, se řídí zákonem č. 89/2012 Sb., občanský zákoník.</p>
+    <p>Tyto podmínky upravují používání rezervační aplikace Návrh a poskytování tréninkových služeb provozovatelem: ${OPERATOR()}. Vztahy, které tyto podmínky neupravují, se řídí zákonem č. 89/2012 Sb., občanský zákoník.</p>
     <h2>2. Uživatelský účet</h2>
     <p>Účet si mohou založit jen osoby, kterým je alespoň 18 let. Při registraci proto ověřujeme datum narození; samotné datum neukládáme, zaznamenáme jen, že ověření proběhlo. Uvádějte pravdivé údaje a chraňte své heslo; za činnost na svém účtu odpovídáte. Při porušení podmínek může provozovatel účet zrušit.</p>
     <h2>3. Rezervace a cena</h2>
@@ -382,11 +396,34 @@ const termsBody = () => `
     <h2>7. Odpovědnost</h2>
     <p>Provozovatel neodpovídá za škody vzniklé nedodržením pokynů trenéra nebo zamlčením zdravotních údajů, ani za krátkodobou nedostupnost aplikace. Tím nejsou dotčena práva spotřebitele podle zákona.</p>
     <h2>8. Stížnosti a spory</h2>
-    <p>Stížnosti posílejte na ${FILL('kontaktní e-mail')}; vyřídíme je do 30 dnů. Spotřebitel se může obrátit na Českou obchodní inspekci (www.coi.cz), která zajišťuje mimosoudní řešení spotřebitelských sporů.</p>
+    <p>Stížnosti posílejte na ${opv('email', 'kontaktní e-mail')}; vyřídíme je do 30 dnů. Spotřebitel se může obrátit na Českou obchodní inspekci (www.coi.cz), která zajišťuje mimosoudní řešení spotřebitelských sporů.</p>
     <h2>9. Osobní údaje</h2>
     <p>Jak chráníme vaše údaje, popisují <a href="#/privacy">Zásady ochrany osobních údajů</a>.</p>
     <h2>10. Závěrečná ustanovení</h2>
     <p>Tyto podmínky se řídí českým právem. Provozovatel je může změnit; o změně vás informuje v aplikaci a pokračováním v používání s ní souhlasíte.</p>`;
+
+function viewContact() {
+  const row = (label, value) => `<tr><th>${label}</th><td>${value}</td></tr>`;
+  app.innerHTML = legalPage('Provozovatel a kontakt', `
+    <p>Informace o provozovateli aplikace Návrh a poskytovateli tréninkových služeb.</p>
+    <table><tbody>
+      ${row('Provozovatel', opv('name', 'jméno a příjmení nebo název firmy'))}
+      ${row('IČO', opv('ico', 'IČO'))}
+      ${row('DIČ', opv('dic', 'DIČ, nebo uveďte, že provozovatel není plátcem DPH'))}
+      ${row('Sídlo', opv('address', 'adresa sídla / místa podnikání'))}
+      ${row('Zápis v rejstříku', opv('register', 'zápis v živnostenském nebo obchodním rejstříku'))}
+      ${row('Místo tréninků', opv('gym', 'adresa posilovny'))}
+      ${row('E-mail', opv('email', 'kontaktní e-mail'))}
+      ${row('Telefon', opv('phone', 'telefon'))}
+    </tbody></table>
+    <h2>Dozor</h2>
+    <ul>
+      <li>Ochrana spotřebitele: Česká obchodní inspekce, www.coi.cz</li>
+      <li>Živnostenské oprávnění: ${opv('tradeOffice', 'příslušný živnostenský úřad')}</li>
+      <li>Ochrana osobních údajů: Úřad pro ochranu osobních údajů, www.uoou.cz</li>
+    </ul>
+    <p>Další informace najdete v <a href="#/terms">obchodních podmínkách</a> a <a href="#/privacy">zásadách ochrany osobních údajů</a>.</p>`);
+}
 
 function viewCookies() {
   app.innerHTML = legalPage('Cookies a ukládání v prohlížeči', `
@@ -614,7 +651,7 @@ function downloadConfirmation(b) {
 <style>body{font:15px/1.6 system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 16px;color:#111}h1{font-size:24px}h2{font-size:17px;margin-top:24px}
 table{border-collapse:collapse}td{padding:4px 16px 4px 0;vertical-align:top}.fill{background:#ffe7b3}</style></head><body>
 <h1>Potvrzení rezervace č. ${b.id}</h1>
-<p>Provozovatel: ${OPERATOR}</p>
+<p>Provozovatel: ${OPERATOR()}</p>
 <table>
 <tr><td>Klient</td><td>${esc(ME?.name || '')}, ${esc(ME?.email || '')}</td></tr>
 <tr><td>Služba</td><td>${esc(b.service_name)} (${b.duration_min} min)</td></tr>
