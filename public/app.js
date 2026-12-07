@@ -365,14 +365,14 @@ function viewPrivacy() {
     <p>Tyto zásady můžeme aktualizovat. O podstatných změnách vás informujeme v aplikaci nebo e-mailem.</p>`);
 }
 
-function viewTerms() {
-  app.innerHTML = legalPage('Obchodní podmínky', `
+function viewTerms() { app.innerHTML = legalPage('Obchodní podmínky', termsBody()); }
+const termsBody = () => `
     <h2>1. Úvodní ustanovení</h2>
     <p>Tyto podmínky upravují používání rezervační aplikace Návrh a poskytování tréninkových služeb provozovatelem: ${OPERATOR}. Vztahy, které tyto podmínky neupravují, se řídí zákonem č. 89/2012 Sb., občanský zákoník.</p>
     <h2>2. Uživatelský účet</h2>
     <p>Účet si mohou založit jen osoby, kterým je alespoň 18 let. Při registraci proto ověřujeme datum narození; samotné datum neukládáme, zaznamenáme jen, že ověření proběhlo. Uvádějte pravdivé údaje a chraňte své heslo; za činnost na svém účtu odpovídáte. Při porušení podmínek může provozovatel účet zrušit.</p>
     <h2>3. Rezervace a cena</h2>
-    <p>Rezervace vzniká potvrzením termínu v aplikaci. Cena se řídí aktuálním ceníkem v aplikaci a platí se na místě v posilovně (${FILL('způsob platby, např. hotově nebo kartou')}). Ceny jsou uvedeny ${FILL('včetně DPH / provozovatel není plátcem DPH')}.</p>
+    <p>Rezervace (smlouva o poskytnutí tréninku) vzniká stisknutím tlačítka „Rezervovat s povinností platby“ v aplikaci. Potvrzení rezervace si můžete stáhnout v části Moje rezervace. Cena se řídí aktuálním ceníkem v aplikaci a platí se na místě v posilovně (${FILL('způsob platby, např. hotově nebo kartou')}). Ceny jsou uvedeny ${FILL('včetně DPH / provozovatel není plátcem DPH')}.</p>
     <h2>4. Zrušení a změny</h2>
     <p>Rezervaci můžete zrušit v aplikaci nejpozději 24 hodin před začátkem tréninku, později jen po dohodě s trenérem. ${FILL('pravidla při nedostavení se, např. zda se účtuje cena')}. Provozovatel může termín zrušit z vážných důvodů (např. nemoc, uzavření posilovny); zrušení uvidíte v aplikaci a nic za něj neplatíte.</p>
     <h2>5. Odstoupení od smlouvy</h2>
@@ -386,8 +386,7 @@ function viewTerms() {
     <h2>9. Osobní údaje</h2>
     <p>Jak chráníme vaše údaje, popisují <a href="#/privacy">Zásady ochrany osobních údajů</a>.</p>
     <h2>10. Závěrečná ustanovení</h2>
-    <p>Tyto podmínky se řídí českým právem. Provozovatel je může změnit; o změně vás informuje v aplikaci a pokračováním v používání s ní souhlasíte.</p>`);
-}
+    <p>Tyto podmínky se řídí českým právem. Provozovatel je může změnit; o změně vás informuje v aplikaci a pokračováním v používání s ní souhlasíte.</p>`;
 
 function viewCookies() {
   app.innerHTML = legalPage('Cookies a ukládání v prohlížeči', `
@@ -503,9 +502,18 @@ async function viewBook() {
     <h3 class="section">2. Vyberte den a potom čas</h3>
     ${slots.length ? '<div class="book-grid"><div class="card cal" id="cal"></div><div class="card times" id="times"></div></div>'
       : `<div class="card">${emptyState('calendar', 'Teď nejsou žádné volné termíny, zkuste to brzy znovu.')}</div>`}
+    <div class="card section precontract" id="pc" hidden>
+      <h3>3. Než rezervaci potvrdíte</h3>
+      <ul>
+        <li id="pc-price"></li>
+        <li>Zrušení: v aplikaci zdarma nejpozději ${CONFIG.cancelHours} h před začátkem, později jen po dohodě s trenérem.</li>
+        <li>Jde o službu pro volný čas v pevném termínu, proto od rezervace nelze odstoupit ve 14denní lhůtě (§ 1837 písm. j) občanského zákoníku). Termín ale můžete zrušit podle pravidel výše.</li>
+        <li>Rezervací uzavíráte smlouvu s provozovatelem podle <a href="#/terms" target="_blank" rel="noopener">obchodních podmínek</a>. Potvrzení si pak stáhnete v části Moje rezervace.</li>
+      </ul>
+    </div>
     <div class="card sticky-bar" id="bar" hidden>
       <div id="summary"></div>
-      <button class="btn" id="pay">Rezervovat tento termín</button>
+      <button class="btn" id="pay">Rezervovat s povinností platby</button>
     </div>`;
   let dayList = [];
   const drawTimes = (day, list) => {
@@ -520,7 +528,8 @@ async function viewBook() {
     $$('.service-pick').forEach((el) => el.classList.toggle('selected', Number(el.dataset.id) === svc));
     $$('.slot').forEach((el) => el.classList.toggle('selected', Number(el.dataset.id) === slot));
     const s = services.find((x) => x.id === svc), t = slots.find((x) => x.id === slot);
-    $('#bar').hidden = !(s && t);
+    $('#bar').hidden = $('#pc').hidden = !(s && t);
+    if (s && t) $('#pc-price').innerHTML = `Cena: <b>${money(s.price_cents)}</b> (${FILL('včetně DPH / provozovatel není plátcem DPH')}), platí se na místě v posilovně, ne online.`;
     if (s && t) $('#summary').innerHTML = `<b>${esc(s.name)}</b> · ${fmtFull(t.starts_at)}<br><span class="accent" style="font-weight:700">${money(s.price_cents)}, platba v posilovně</span>`;
   };
   if (slots.length) calendarWidget($('#cal'), slots, { onPick: (day, list) => { drawTimes(day, list); update(); } });
@@ -598,6 +607,30 @@ async function viewClientHome() {
   bindPasswordCard();
 }
 
+// A self-contained HTML file the client keeps: booking details + the full terms (confirmation on a durable medium).
+function downloadConfirmation(b) {
+  if (!b) return;
+  const html = `<!doctype html><html lang="cs"><head><meta charset="utf-8"><title>Potvrzení rezervace č. ${b.id}</title>
+<style>body{font:15px/1.6 system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 16px;color:#111}h1{font-size:24px}h2{font-size:17px;margin-top:24px}
+table{border-collapse:collapse}td{padding:4px 16px 4px 0;vertical-align:top}.fill{background:#ffe7b3}</style></head><body>
+<h1>Potvrzení rezervace č. ${b.id}</h1>
+<p>Provozovatel: ${OPERATOR}</p>
+<table>
+<tr><td>Klient</td><td>${esc(ME?.name || '')}, ${esc(ME?.email || '')}</td></tr>
+<tr><td>Služba</td><td>${esc(b.service_name)} (${b.duration_min} min)</td></tr>
+<tr><td>Termín</td><td>${fmtFull(b.starts_at)}</td></tr>
+<tr><td>Cena</td><td>${money(b.amount_cents)} (${FILL('včetně DPH / provozovatel není plátcem DPH')}), platba na místě v posilovně</td></tr>
+<tr><td>Stav</td><td>${b.status === 'cancelled' ? 'Zrušeno' : 'Rezervováno'}</td></tr>
+<tr><td>Rezervováno dne</td><td>${b.created_at ? fmtFull(b.created_at.replace(' ', 'T') + 'Z') : ''}</td></tr>
+</table>
+<p>Zrušení: v aplikaci zdarma nejpozději ${CONFIG.cancelHours} h před začátkem tréninku, později jen po dohodě s trenérem.
+Od smlouvy nelze odstoupit ve 14denní lhůtě (§ 1837 písm. j) občanského zákoníku), termín však lze zrušit podle těchto pravidel.</p>
+<hr><h1>Obchodní podmínky</h1><p>Účinné od ${LEGAL_DATE}</p>${termsBody()}
+</body></html>`;
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  const a = document.createElement('a'); a.href = url; a.download = `potvrzeni-rezervace-${b.id}.html`;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
 async function viewMyBookings(params) {
   const list = await api('/api/my/bookings');
   if (params?.get('booked')) toast('Máte rezervováno! Uvidíme se 💪');
@@ -612,6 +645,7 @@ async function viewMyBookings(params) {
     return `<div class="list-item"><div><h3>${esc(b.service_name)}</h3>
       <span class="muted">${fmtFull(b.starts_at)} · ${money(b.amount_cents)}</span></div>
       <div class="row" style="flex:0 0 auto;align-items:center">${statusBadge(b)}
+      <button class="btn ghost sm" data-conf="${b.id}">Potvrzení</button>
       ${canCancel ? (lateNote ? `<span class="muted" style="font-size:13px">Méně než ${CONFIG.cancelHours} h předem, zrušení vyřiďte s trenérem</span>`
         : `<button class="btn danger sm" data-cancel="${b.id}">Zrušit</button>`) : ''}</div></div>`;
   };
@@ -619,6 +653,9 @@ async function viewMyBookings(params) {
     <div class="mobile-stack">
     ${sectionTitle('zap', 'Rychlé akce')}
     <a class="action-card" href="#/book">${icon('cart')}<span><b>Rezervovat trénink</b><small>Online zrušení nejpozději ${CONFIG.cancelHours} h předem</small></span></a>
+    ${params?.get('booked') && list.length ? `<div class="card section"><h3 style="margin-bottom:6px">Rezervace je hotová</h3>
+      <p class="muted">Stáhněte si potvrzení s podmínkami rezervace a uschovejte si ho.</p>
+      <button class="btn sm" data-conf="${[...list].sort((a, b) => b.id - a.id)[0].id}">Stáhnout potvrzení</button></div>` : ''}
     ${sectionTitle('ticket', 'Moje rezervace')}
     <div class="segmented"><span class="seg-thumb"></span>
       <button data-tab="upcoming">${icon('ticket')} Nadcházející (${upcoming.length})</button>
@@ -638,6 +675,8 @@ async function viewMyBookings(params) {
   app.onclick = async (e) => {
     const t = e.target.closest('[data-tab]');
     if (t) { tab = t.dataset.tab; draw(); return; }
+    const conf = e.target.closest('[data-conf]')?.dataset.conf;
+    if (conf) { downloadConfirmation(list.find((b) => String(b.id) === conf)); return; }
     const id = e.target.closest('[data-cancel]')?.dataset.cancel;
     if (!id || !confirm('Zrušit tento trénink?')) return;
     try {

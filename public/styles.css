@@ -451,3 +451,8 @@ input, select, textarea { box-shadow: inset 0 3px 7px rgba(0,0,0,.65); }
 .cookie-bar a { color: var(--accent-text); }
 @media (max-width: 1023px) { .cookie-bar { bottom: calc(112px + env(safe-area-inset-bottom)); } }
 @media (min-width: 1024px) { body.authed .cookie-bar { left: calc(50% + 136px); } }
+
+/* information shown before a booking is confirmed */
+.precontract ul { margin: 8px 0 0; padding-left: 20px; }
+.precontract li { color: #d6d6d6; font-size: 14px; line-height: 1.55; margin: 4px 0; }
+.precontract a { color: var(--accent-text); }
