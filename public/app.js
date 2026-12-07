@@ -356,7 +356,7 @@ function viewTerms() {
 
 function viewCookies() {
   app.innerHTML = legalPage('Cookies a ukládání v prohlížeči', `
-    <p>Používáme jen to, co je nezbytné pro fungování aplikace. Nepoužíváme žádné analytické, reklamní ani sledovací cookies a nenačítáme nic od třetích stran. Proto k tomu nepotřebujeme váš souhlas (§ 89 odst. 3 zákona č. 127/2005 Sb., o elektronických komunikacích).</p>
+    <p>Používáme jen to, co je nezbytné pro fungování aplikace. Nepoužíváme žádné analytické, reklamní ani sledovací cookies a nenačítáme nic od třetích stran. Nezbytné cookies zákon nevyžaduje schvalovat (§ 89 odst. 3 zákona č. 127/2005 Sb., o elektronických komunikacích), přesto vás o nich informujeme a vaše potvrzení si pamatujeme. Souhlas můžete kdykoli odvolat dole na této stránce.</p>
     <table>
       <thead><tr><th>Název</th><th>K čemu slouží</th><th>Jak dlouho</th><th>Druh</th></tr></thead>
       <tbody>
@@ -365,18 +365,34 @@ function viewCookies() {
         <tr><td>Mezipaměť aplikace</td><td>Ukládá soubory aplikace, aby se rychleji načítala. Neobsahuje osobní údaje.</td><td>Do aktualizace aplikace</td><td>Mezipaměť prohlížeče</td></tr>
       </tbody>
     </table>
-    <p>Cookies můžete kdykoli smazat v nastavení prohlížeče; tím se odhlásíte.</p>`);
+    <p>Cookies můžete kdykoli smazat v nastavení prohlížeče; tím se odhlásíte.</p>
+    <h2>Váš souhlas</h2>
+    <p id="cookie-status">${cookieStatus()}</p>`);
+  const st = $('#cookie-status');
+  st.onclick = (e) => {
+    if (e.target.id === 'cookie-revoke') { try { localStorage.removeItem('navrh-cookies-ok'); } catch { /* ignore */ } st.innerHTML = cookieStatus(); cookieNotice(); }
+    if (e.target.id === 'cookie-open') cookieNotice(true);
+  };
 }
 
 // short notice: only strictly necessary cookies, so no consent is needed, just information
-function cookieNotice() {
-  let seen = false;
-  try { seen = localStorage.getItem('navrh-cookies-ok') === '1'; } catch { /* storage blocked */ }
-  if (seen || $('.cookie-bar')) return;
-  document.body.insertAdjacentHTML('beforeend', `<div class="cookie-bar" role="region" aria-label="Cookies">
-    <p>Používáme jen nezbytné cookies pro přihlášení. Žádné sledování ani reklama. <a href="#/cookies">Více o cookies</a></p>
-    <button type="button" class="btn sm" id="cookie-ok">Rozumím</button></div>`);
-  $('#cookie-ok').onclick = () => { try { localStorage.setItem('navrh-cookies-ok', '1'); } catch { /* ignore */ } $('.cookie-bar').remove(); };
+function cookieConsent() { try { return localStorage.getItem('navrh-cookies-ok'); } catch { return null; } }
+function cookieNotice(force) {
+  if ($('.cookie-bar')) return;
+  if (!force && cookieConsent()) return;
+  document.body.insertAdjacentHTML('beforeend', `<div class="cookie-bar" role="dialog" aria-label="Souhlas s cookies">
+    <p><b>Souhlas s cookies</b><br>Používáme jen nezbytnou cookie pro přihlášení a uložení vaší volby. Žádné sledování ani reklama. Pokračováním v používání aplikace s tím souhlasíte. <a href="#/cookies">Podrobnosti</a></p>
+    <button type="button" class="btn sm" id="cookie-ok">Souhlasím</button></div>`);
+  $('#cookie-ok').onclick = () => {
+    try { localStorage.setItem('navrh-cookies-ok', new Date().toISOString().slice(0, 10)); } catch { /* ignore */ }
+    $('.cookie-bar').remove();
+    if (/^#\/cookies/.test(location.hash)) viewCookies();
+  };
+}
+function cookieStatus() {
+  const c = cookieConsent();
+  return c ? `Váš souhlas: <b>udělen</b>${/^\d{4}-/.test(c) ? ' dne ' + new Date(c).toLocaleDateString('cs-CZ') : ''}. <button type="button" class="btn ghost sm" id="cookie-revoke">Odvolat souhlas</button>`
+    : `Váš souhlas: <b>zatím neudělen</b>. <button type="button" class="btn sm" id="cookie-open">Zobrazit nabídku</button>`;
 }
 
 // ---------- client ----------
