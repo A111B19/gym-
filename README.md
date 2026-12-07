@@ -26,3 +26,13 @@ Or on GitHub: **Code → Codespaces → Create codespace on main**. It starts th
     npm run cf:deploy
 
 Settings in `wrangler.jsonc` → `vars`: `CURRENCY` (`usd`, `eur`, `czk`…) and `CANCEL_HOURS` (default 24).
+
+## E-mail codes (confirm e-mail, forgotten password)
+Off by default. While off, nobody has to confirm their e-mail and "Zapomenuté heslo?" asks people to contact the trainer.
+To switch it on you need your own domain added to Cloudflare and the Workers Paid plan (Cloudflare Email Service sends to
+any address only on the paid plan; 3,000 e-mails a month are included). Then:
+
+    npx wrangler email sending enable yourdomain.cz
+
+and in `wrangler.jsonc` uncomment the `send_email` binding and set `EMAIL_FROM` (for example `noreply@yourdomain.cz`), then deploy.
+Accounts that exist at that moment count as already confirmed.

@@ -63,6 +63,11 @@ const SCHEMA = [
     sender TEXT NOT NULL CHECK (sender IN ('client','trainer')), body TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')), read_at TEXT)`,
   `CREATE INDEX IF NOT EXISTS messages_client ON messages(client_id, id)`,
+  // one-time e-mail codes (verify e-mail, reset password); only a hash of the code is stored
+  `CREATE TABLE IF NOT EXISTS email_codes (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, purpose TEXT NOT NULL CHECK (purpose IN ('verify','reset')),
+    code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, purpose))`,
 ];
 let ready = null;
 function ensureInit(env) {
@@ -77,7 +82,12 @@ function ensureInit(env) {
       try { await env.DB.prepare('ALTER TABLE users ADD COLUMN health_consent_at TEXT').run(); } catch { /* column already exists */ }
       // last time the user logged in or signed up (to find accounts unused for 3 years)
       try { await env.DB.prepare('ALTER TABLE users ADD COLUMN last_login_at TEXT').run(); } catch { /* column already exists */ }
+      try {
+        await env.DB.prepare('ALTER TABLE users ADD COLUMN email_verified_at TEXT').run();
+        await env.DB.prepare('UPDATE users SET email_verified_at = created_at').run();
+      } catch { /* column already exists */ }
       await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()).run();
+      await env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(Date.now()).run();
       await env.DB.prepare(
         `INSERT INTO services (name, description, duration_min, price_cents)
          SELECT * FROM (
@@ -87,7 +97,7 @@ function ensureInit(env) {
          ) WHERE NOT EXISTS (SELECT 1 FROM services)`).run();
       const has = await env.DB.prepare("SELECT 1 AS x FROM users WHERE role = 'trainer'").first();
       if (!has && env.TRAINER_EMAIL && env.TRAINER_PASSWORD) {
-        await env.DB.prepare("INSERT OR IGNORE INTO users (name, email, pass_hash, role) VALUES ('Návrh', ?, ?, 'trainer')")
+        await env.DB.prepare("INSERT OR IGNORE INTO users (name, email, pass_hash, role, email_verified_at) VALUES ('Návrh', ?, ?, 'trainer', datetime('now'))")
           .bind(env.TRAINER_EMAIL, await hashPassword(env.TRAINER_PASSWORD)).run();
       }
     })().catch((e) => { ready = null; throw e; });
@@ -148,7 +158,7 @@ async function startSession(env, request, userId) {
 async function currentUser(env, request) {
   const sid = parseCookies(request).sid;
   if (!sid) return null;
-  return (await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.role, u.health_consent_at FROM sessions s JOIN users u ON u.id = s.user_id
+  return (await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.role, u.health_consent_at, u.email_verified_at FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token = ? AND s.expires_at > ?`).bind(await sha256Hex(sid), Date.now()).first()) || null;
 }
 const clientIp = (request) => request.headers.get('cf-connecting-ip') || 'unknown';
@@ -173,6 +183,7 @@ async function deleteClient(env, id) {
     env.DB.prepare('DELETE FROM bookings WHERE user_id = ?').bind(id),
     env.DB.prepare('DELETE FROM plans WHERE user_id = ?').bind(id),
     env.DB.prepare('DELETE FROM messages WHERE client_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM email_codes WHERE user_id = ?').bind(id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
     env.DB.prepare("DELETE FROM users WHERE id = ? AND role = 'client'").bind(id),
   ]);
@@ -188,10 +199,53 @@ const ACTIVE = `('pending','confirmed')`;
 
 // ---------- route handlers ----------
 const routes = [];
+// ---------- e-mail codes ----------
+// E-mail is switched on only when the Cloudflare Email Service binding (EMAIL) and a sender address (EMAIL_FROM) exist.
+// Without them, nothing needs verifying and password reset tells people to contact the trainer.
+const emailOn = (env) => !!(env.EMAIL && env.EMAIL_FROM);
+const CODE_TTL = 15 * 60 * 1000, CODE_TRIES = 5, CODE_COOLDOWN = 60 * 1000;
+function sixDigits() {
+  const a = new Uint32Array(1);
+  do { crypto.getRandomValues(a); } while (a[0] >= 4294000000); // avoid modulo bias
+  return String(a[0] % 1000000).padStart(6, '0');
+}
+const codeHash = (userId, purpose, code) => sha256Hex(`${userId}:${purpose}:${code}`);
+const MAIL_TEXT = {
+  verify: { subject: 'Potvrzení e-mailu', intro: 'Pro potvrzení e-mailové adresy zadejte v aplikaci tento kód:' },
+  reset: { subject: 'Obnova hesla', intro: 'Pro nastavení nového hesla zadejte v aplikaci tento kód:' },
+};
+// creates a new code (replacing an older one) and e-mails it; returns false when asked again too soon
+async function sendCode(env, user, purpose) {
+  const prev = await env.DB.prepare('SELECT created_at FROM email_codes WHERE user_id = ? AND purpose = ?').bind(user.id, purpose).first();
+  if (prev && Date.now() - prev.created_at < CODE_COOLDOWN) return false;
+  const code = sixDigits(), now = Date.now();
+  await env.DB.prepare('INSERT OR REPLACE INTO email_codes (user_id, purpose, code_hash, expires_at, tries, created_at) VALUES (?, ?, ?, ?, 0, ?)')
+    .bind(user.id, purpose, await codeHash(user.id, purpose, code), now + CODE_TTL, now).run();
+  const t = MAIL_TEXT[purpose];
+  const text = `Dobrý den,\n\n${t.intro}\n\n${code}\n\nKód platí 15 minut. Pokud jste o něj nežádali, tento e-mail ignorujte.\n\nNávrh`;
+  const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.6;color:#111">
+    <p>Dobrý den,</p><p>${t.intro}</p>
+    <p style="font-size:30px;font-weight:700;letter-spacing:6px;margin:18px 0">${code}</p>
+    <p>Kód platí 15 minut. Pokud jste o něj nežádali, tento e-mail ignorujte.</p><p>Návrh</p></div>`;
+  await env.EMAIL.send({ from: { email: env.EMAIL_FROM, name: 'Návrh' }, to: user.email, subject: `${t.subject}: ${code}`, text, html });
+  return true;
+}
+// checks a code; wrong codes count, and after 5 wrong tries the code stops working
+async function useCode(env, userId, purpose, code) {
+  const row = await env.DB.prepare('SELECT * FROM email_codes WHERE user_id = ? AND purpose = ?').bind(userId, purpose).first();
+  if (!row || row.expires_at < Date.now() || row.tries >= CODE_TRIES) return 'Kód vypršel. Požádejte o nový.';
+  if (!/^\d{6}$/.test(String(code || '').trim()) || (await codeHash(userId, purpose, String(code).trim())) !== row.code_hash) {
+    await env.DB.prepare('UPDATE email_codes SET tries = tries + 1 WHERE user_id = ? AND purpose = ?').bind(userId, purpose).run();
+    return row.tries + 1 >= CODE_TRIES ? 'Kód byl zadán špatně příliš mnohokrát. Požádejte o nový.' : 'Kód není správný.';
+  }
+  await env.DB.prepare('DELETE FROM email_codes WHERE user_id = ? AND purpose = ?').bind(userId, purpose).run();
+  return null;
+}
+
 const route = (method, pattern, guard, handler) => routes.push({ method, re: new RegExp(`^${pattern}$`), guard, handler });
 const AUTH = 'auth', TRAINER = 'trainer';
 
-route('GET', '/api/config', null, async ({ env }) => { const c = cfg(env); return json({ currency: c.currency, cancelHours: c.cancelHours }); });
+route('GET', '/api/config', null, async ({ env }) => { const c = cfg(env); return json({ currency: c.currency, cancelHours: c.cancelHours, emailEnabled: emailOn(env) }); });
 
 route('POST', '/api/age-check', null, async ({ env, request, body }) => checkAge(env, request, body.dob) || json({ ok: true }));
 
@@ -212,7 +266,57 @@ route('POST', '/api/register', null, async ({ env, request, body }) => {
   const r = await env.DB.prepare("INSERT INTO users (name, email, phone, pass_hash, terms_accepted_at, age_confirmed_at) VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))")
     .bind(String(name).trim(), String(email).trim(), phone ? String(phone).trim() : null, await hashPassword(String(password))).run();
   const cookie = await startSession(env, request, r.meta.last_row_id);
+  if (emailOn(env)) {
+    await env.DB.prepare('UPDATE users SET email_verified_at = NULL WHERE id = ?').bind(r.meta.last_row_id).run();
+    try { await sendCode(env, { id: r.meta.last_row_id, email: String(email).trim() }, 'verify'); } catch (e) { console.error('verify mail failed', e); }
+  } else {
+    await env.DB.prepare("UPDATE users SET email_verified_at = datetime('now') WHERE id = ?").bind(r.meta.last_row_id).run();
+  }
   return json({ ok: true }, 200, { 'set-cookie': cookie });
+});
+
+// confirm e-mail with the code that was sent to it
+route('POST', '/api/email/verify', AUTH, async ({ env, request, user, body }) => {
+  if (user.email_verified_at) return json({ ok: true });
+  if (await isBlocked(env, request)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
+  const err = await useCode(env, user.id, 'verify', body.code);
+  if (err) { await recordAttempt(env, request); return fail(400, err); }
+  await env.DB.prepare("UPDATE users SET email_verified_at = datetime('now') WHERE id = ?").bind(user.id).run();
+  return json({ ok: true });
+});
+route('POST', '/api/email/resend', AUTH, async ({ env, user }) => {
+  if (!emailOn(env) || user.email_verified_at) return json({ ok: true });
+  try { if (!(await sendCode(env, user, 'verify'))) return fail(429, 'Nový kód můžete poslat nejdřív za minutu.'); }
+  catch (e) { console.error('verify mail failed', e); return fail(502, 'E-mail se nepodařilo odeslat. Zkuste to prosím později.'); }
+  return json({ ok: true });
+});
+// forgotten password, step 1: always the same answer, so nobody can find out which e-mails have an account
+route('POST', '/api/password/forgot', null, async ({ env, request, body }) => {
+  if (!emailOn(env)) return fail(503, 'Obnova hesla e-mailem zatím není zapnutá. Ozvěte se prosím trenérovi.');
+  if (await isBlocked(env, request)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
+  await recordAttempt(env, request);
+  const email = String(body.email || '').trim();
+  const u = email.length <= 200 && (await env.DB.prepare('SELECT id, email FROM users WHERE email = ?').bind(email).first());
+  if (u) { try { await sendCode(env, u, 'reset'); } catch (e) { console.error('reset mail failed', e); } }
+  return json({ ok: true });
+});
+// forgotten password, step 2: code + new password; signs out everywhere else and logs in here
+route('POST', '/api/password/reset', null, async ({ env, request, body }) => {
+  if (!emailOn(env)) return fail(503, 'Obnova hesla e-mailem zatím není zapnutá.');
+  if (await isBlocked(env, request)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
+  const pw = String(body.password || '');
+  if (pw.length < 8) return fail(400, 'Heslo musí mít alespoň 8 znaků.');
+  if (pw.length > 200) return fail(400, 'Heslo je příliš dlouhé.');
+  const u = await env.DB.prepare('SELECT id, role FROM users WHERE email = ?').bind(String(body.email || '').trim()).first();
+  const err = u ? await useCode(env, u.id, 'reset', body.code) : 'Kód není správný.';
+  if (err) { await recordAttempt(env, request); return fail(400, err); }
+  // the code arrived by e-mail, so the address is confirmed as well
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET pass_hash = ?, email_verified_at = COALESCE(email_verified_at, datetime('now')) WHERE id = ?").bind(await hashPassword(pw), u.id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(u.id),
+  ]);
+  const cookie = await startSession(env, request, u.id);
+  return json({ ok: true, role: u.role }, 200, { 'set-cookie': cookie });
 });
 
 route('POST', '/api/login', null, async ({ env, request, body }) => {
@@ -259,6 +363,10 @@ route('POST', '/api/me/email', AUTH, async ({ env, request, user, body }) => {
   if (await env.DB.prepare('SELECT id FROM users WHERE email = ? AND id != ?').bind(email, user.id).first())
     return fail(409, 'Tento e-mail už používá jiný účet.');
   await env.DB.prepare('UPDATE users SET email = ? WHERE id = ?').bind(email, user.id).run();
+  if (emailOn(env) && user.role === 'client') {
+    await env.DB.prepare('UPDATE users SET email_verified_at = NULL WHERE id = ?').bind(user.id).run();
+    try { await sendCode(env, { id: user.id, email }, 'verify'); } catch (e) { console.error('verify mail failed', e); }
+  }
   return json({ ok: true });
 });
 
@@ -273,7 +381,7 @@ route('POST', '/api/me/health-consent', AUTH, async ({ env, user, body }) => {
 });
 
 route('GET', '/api/me/export', AUTH, async ({ env, user }) => {
-  const account = await env.DB.prepare('SELECT id, name, email, phone, role, created_at, terms_accepted_at, age_confirmed_at, health_consent_at FROM users WHERE id = ?').bind(user.id).first();
+  const account = await env.DB.prepare('SELECT id, name, email, phone, role, created_at, terms_accepted_at, age_confirmed_at, health_consent_at, email_verified_at FROM users WHERE id = ?').bind(user.id).first();
   const bookings = (await env.DB.prepare(`SELECT b.id, b.status, b.cancelled_by, b.amount_cents, b.created_at, s.starts_at, s.ends_at, sv.name AS service
     FROM bookings b JOIN slots s ON s.id = b.slot_id JOIN services sv ON sv.id = b.service_id WHERE b.user_id = ? ORDER BY s.starts_at`).bind(user.id).all()).results;
   const p = await env.DB.prepare('SELECT data, updated_at FROM plans WHERE user_id = ?').bind(user.id).first();
@@ -310,6 +418,7 @@ route('GET', '/api/slots/open', null, async ({ env }) => {
 });
 
 route('POST', '/api/bookings', AUTH, async ({ env, user, body }) => {
+  if (emailOn(env) && user.role === 'client' && !user.email_verified_at) return fail(403, 'Nejdřív prosím potvrďte svůj e-mail.');
   const slotId = Number(body.slot_id), serviceId = Number(body.service_id);
   const slot = await env.DB.prepare('SELECT * FROM slots WHERE id = ?').bind(slotId).first();
   const service = await env.DB.prepare('SELECT * FROM services WHERE id = ? AND active = 1').bind(serviceId).first();

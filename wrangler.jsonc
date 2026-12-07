@@ -11,7 +11,11 @@
   "vars": {
     "CURRENCY": "czk",
     "CANCEL_HOURS": "24"
+    // To send e-mail codes (confirm e-mail, forgotten password), add your sending address here, e.g.
+    // "EMAIL_FROM": "noreply@yourdomain.cz"
   }
+  // ...and uncomment the Email Service binding (needs your domain on Cloudflare and the Workers Paid plan, see README):
+  // ,"send_email": [{ "name": "EMAIL" }]
   // Secrets (set with `npx wrangler secret put NAME`): TRAINER_EMAIL, TRAINER_PASSWORD
   // (the admin login, created the first time the app starts)
 }

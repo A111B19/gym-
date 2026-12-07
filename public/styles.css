@@ -483,3 +483,11 @@ input, select, textarea { box-shadow: inset 0 3px 7px rgba(0,0,0,.65); }
   background: #ef4444; color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; z-index: 2; }
 .tab-item.active .tab-badge { display: none; }
 @media (min-width: 1024px) { .authed .tab-badge { position: static; margin-left: auto; } }
+
+/* ===== e-mail confirmation / password reset ===== */
+.code-input { font-size: 22px; letter-spacing: 8px; text-align: center; font-variant-numeric: tabular-nums; }
+.link-btn { background: none; border: 0; padding: 0; font: inherit; color: var(--accent-text); cursor: pointer; text-decoration: underline; }
+.verify-banner { display: block; margin: 0 0 18px; padding: 14px 16px; border-radius: 14px; background: rgba(255,190,60,.12);
+  border: 1px solid rgba(255,190,60,.35); color: #ffc04a; text-decoration: none; }
+.verify-banner b { display: block; margin-bottom: 2px; }
+.verify-banner span { font-size: 14px; color: #f3d9a6; }

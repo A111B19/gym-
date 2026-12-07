@@ -140,7 +140,7 @@ document.addEventListener('click', async (e) => {
 const routes = [
   [/^\/$/, viewHome], [/^\/programs$/, () => viewHome('programs')], [/^\/results$/, () => viewHome('results')],
   [/^\/contact$/, () => viewHome('contact')],
-  [/^\/login$/, viewLogin], [/^\/register$/, viewRegister],
+  [/^\/login$/, viewLogin], [/^\/register$/, viewRegister], [/^\/forgot$/, viewForgot], [/^\/verify$/, viewVerify, 'client'],
   [/^\/privacy$/, viewPrivacy], [/^\/terms$/, viewTerms], [/^\/cookies$/, viewCookies], [/^\/provozovatel$/, viewContact],
   [/^\/home$/, viewClientHome, 'client'], [/^\/book$/, viewBook, 'client'],
   [/^\/bookings$/, viewMyBookings, 'client'], [/^\/plan$/, viewMyPlan, 'client'], [/^\/chat$/, viewChat, 'client'],
@@ -224,6 +224,7 @@ function viewLogin() {
         <p class="error"></p>
         <button class="btn" style="width:100%" type="submit">Přihlásit se</button>
       </form>
+      <p class="muted" style="text-align:center;margin-bottom:0"><a href="#/forgot" class="accent">Zapomenuté heslo?</a></p>
       <p class="muted" style="text-align:center">Jste tu poprvé? <a href="#/register" class="accent">Vytvořit účet</a></p>
     </div>`;
   onSubmit($('#f'), async (d) => { await api('/api/login', { method: 'POST', body: d }); await loadMe(); afterLogin(); });
@@ -279,7 +280,8 @@ function registerDetails(dob) {
   onSubmit($('#f'), async (d) => {
     try { await api('/api/register', { method: 'POST', body: { ...d, dob } }); }
     catch (ex) { if (ex.blocked) { AGE_BLOCKED = true; try { sessionStorage.setItem('navrh-age', 'blocked'); } catch { /* ignore */ } return viewRegister(); } throw ex; }
-    await loadMe(); afterLogin();
+    await loadMe();
+    if (needsVerify()) location.hash = '#/verify'; else afterLogin();
   });
 }
 
@@ -309,7 +311,10 @@ function passwordCard() {
 function bindPasswordCard() {
   const pw = $('#pw'), em = $('#em');
   if (pw) onSubmit(pw, async (d) => { await api('/api/me/password', { method: 'POST', body: d }); pw.reset(); toast('Heslo bylo změněno.'); });
-  if (em) onSubmit(em, async (d) => { await api('/api/me/email', { method: 'POST', body: d }); await loadMe(); $('[name=current]', em).value = ''; toast('E-mail byl změněn.'); });
+  if (em) onSubmit(em, async (d) => {
+    await api('/api/me/email', { method: 'POST', body: d }); await loadMe(); $('[name=current]', em).value = '';
+    if (needsVerify()) { toast('E-mail byl změněn. Potvrďte ho kódem, který jsme vám poslali.'); location.hash = '#/verify'; } else toast('E-mail byl změněn.');
+  });
   const hs = $('#health-state');
   const drawHealth = () => {
     if (!hs) return;
@@ -345,6 +350,72 @@ function bindPasswordCard() {
     await api('/api/me/delete', { method: 'POST', body: d });
     ME = null; location.hash = '#/'; toast('Účet byl smazán.');
   });
+}
+
+// ---------- e-mail confirmation and forgotten password ----------
+const needsVerify = () => !!(CONFIG?.emailEnabled && ME && ME.role === 'client' && !ME.email_verified_at);
+const codeField = '<div class="field"><label>Kód z e-mailu</label><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="6 číslic" class="code-input"></div>';
+function viewVerify() {
+  if (!needsVerify()) { location.hash = '#/home'; return; }
+  app.innerHTML = `
+    <div class="center-box card">
+      <h2>Potvrďte svůj e-mail</h2>
+      <p class="muted">Na <b>${esc(ME.email)}</b> jsme poslali 6místný kód. Platí 15 minut. Pokud nepřišel, podívejte se i do spamu.</p>
+      <form id="f">${codeField}<p class="error"></p>
+        <button class="btn" style="width:100%" type="submit">Potvrdit</button></form>
+      <p class="muted" style="text-align:center;margin-bottom:0">
+        <button type="button" class="link-btn" id="resend">Poslat nový kód</button> · <a href="#/home" class="accent">Změnit e-mail v části Účet</a></p>
+    </div>`;
+  onSubmit($('#f'), async (d) => {
+    await api('/api/email/verify', { method: 'POST', body: d });
+    await loadMe(); toast('E-mail je potvrzený. Děkujeme!'); afterLogin();
+  });
+  $('#resend').onclick = async () => {
+    try { await api('/api/email/resend', { method: 'POST' }); toast('Poslali jsme nový kód.'); } catch (ex) { toast(ex.message, true); }
+  };
+}
+function viewForgot() {
+  if (ME) return afterLogin();
+  if (!CONFIG.emailEnabled) {
+    app.innerHTML = `<div class="center-box card"><h2>Zapomenuté heslo</h2>
+      <p class="muted">Obnova hesla e-mailem zatím není zapnutá. Ozvěte se prosím trenérovi, heslo vám pomůže obnovit.</p>
+      <a class="btn ghost" style="width:100%" href="#/login">Zpět na přihlášení</a></div>`;
+    return;
+  }
+  // step 1: e-mail address
+  app.innerHTML = `
+    <div class="center-box card">
+      <h2>Zapomenuté heslo</h2><p class="muted">Zadejte e-mail svého účtu. Pošleme vám kód, se kterým si nastavíte nové heslo.</p>
+      <form id="f">
+        <div class="field"><label>E-mail</label><input name="email" type="email" required maxlength="200" autocomplete="email"></div>
+        <p class="error"></p>
+        <button class="btn" style="width:100%" type="submit">Poslat kód</button>
+      </form>
+      <p class="muted" style="text-align:center;margin-bottom:0"><a href="#/login" class="accent">Zpět na přihlášení</a></p>
+    </div>`;
+  onSubmit($('#f'), async ({ email }) => { await api('/api/password/forgot', { method: 'POST', body: { email } }); resetStep(email); });
+}
+// step 2: code + new password
+function resetStep(email) {
+  app.innerHTML = `
+    <div class="center-box card">
+      <h2>Nové heslo</h2>
+      <p class="muted">Pokud k e-mailu <b>${esc(email)}</b> existuje účet, poslali jsme na něj 6místný kód. Platí 15 minut. Podívejte se i do spamu.</p>
+      <form id="f">${codeField}
+        <div class="field"><label>Nové heslo (min. 8 znaků)</label><input name="password" type="password" minlength="8" maxlength="200" required autocomplete="new-password"></div>
+        <p class="error"></p>
+        <button class="btn" style="width:100%" type="submit">Nastavit heslo a přihlásit se</button>
+      </form>
+      <p class="muted" style="text-align:center;margin-bottom:0">
+        <button type="button" class="link-btn" id="again">Poslat kód znovu</button> · <a href="#/login" class="accent">Zpět na přihlášení</a></p>
+    </div>`;
+  onSubmit($('#f'), async (d) => {
+    await api('/api/password/reset', { method: 'POST', body: { ...d, email } });
+    await loadMe(); toast('Heslo bylo změněno. Ostatní zařízení jsme odhlásili.'); afterLogin();
+  });
+  $('#again').onclick = async () => {
+    try { await api('/api/password/forgot', { method: 'POST', body: { email } }); toast('Pokud účet existuje, poslali jsme nový kód.'); } catch (ex) { toast(ex.message, true); }
+  };
 }
 
 // ---------- chat (text only, one conversation per client with the trainer) ----------
@@ -464,6 +535,7 @@ function viewPrivacy() {
       <li><b>Rezervace:</b> zvolené termíny a služby, jejich historie a zrušení.</li>
       <li><b>Cvičební plán:</b> cviky, cíle a poznámky, které vám napíše trenér.</li>
       <li><b>Zprávy:</b> text zpráv mezi vámi a trenérem, čas odeslání a přečtení. Vidíte je jen vy a trenér.</li>
+      <li><b>E-mailové kódy:</b> na váš e-mail posíláme jen jednorázové kódy pro potvrzení adresy a obnovu hesla (žádnou reklamu). Kód ukládáme jen jako zabezpečený otisk a po 15 minutách nebo po použití ho mažeme. Zaznamenáme také, kdy jste e-mail potvrdili.</li>
       <li><b>Ověření věku:</b> datum narození při registraci jen zkontrolujeme a neukládáme. Uložíme pouze datum, kdy ověření proběhlo.</li>
       <li><b>Záznamy o souhlasech:</b> kdy jste přijali obchodní podmínky a kdy jste udělili, případně odvolali souhlas se zpracováním údajů o zdraví.</li>
       <li><b>Technické údaje:</b> IP adresa při registraci a při neúspěšném přihlášení (ochrana proti hádání hesel a zneužití, mažeme ji po 15 minutách) a přihlašovací cookie.
@@ -483,7 +555,7 @@ function viewPrivacy() {
     <h2>4. Jak dlouho údaje uchováváme</h2>
     <p>Po dobu existence vašeho účtu. Když účet smažete, okamžitě odstraníme účet, rezervace, cvičební plán i zprávy. Záznamy o neúspěšném přihlášení mažeme po 15 minutách. Účet, který 3 roky nepoužijete (nepřihlásíte se a nemáte žádný trénink), trenér smaže i s rezervacemi a cvičebním plánem.</p>
     <h2>5. Kdo s údaji pracuje</h2>
-    <p>Údaje vidí jen trenér (provozovatel). Aplikace běží na serverech společnosti Cloudflare, Inc., která pro nás zajišťuje hosting a databázi jako zpracovatel. Cloudflare může údaje zpracovávat i mimo EU; předání je chráněno rámcem EU–USA pro ochranu údajů (Data Privacy Framework) a standardními smluvními doložkami. Jiným osobám údaje nepředáváme, ledaže to vyžaduje zákon.</p>
+    <p>Údaje vidí jen trenér (provozovatel). Aplikace běží na serverech společnosti Cloudflare, Inc., která pro nás jako zpracovatel zajišťuje hosting, databázi a odesílání e-mailů. Cloudflare může údaje zpracovávat i mimo EU; předání je chráněno rámcem EU–USA pro ochranu údajů (Data Privacy Framework) a standardními smluvními doložkami. Jiným osobám údaje nepředáváme, ledaže to vyžaduje zákon.</p>
     <h2>6. Vaše práva</h2>
     <ul>
       <li><b>Přístup a přenositelnost:</b> v aplikaci v části Účet použijte „Stáhnout moje data“.</li>
@@ -649,6 +721,12 @@ function calendarWidget(host, slots, { selected, onPick, mark }) {
 }
 
 async function viewBook() {
+  if (needsVerify()) {
+    app.innerHTML = `<div class="center-box card"><h2>Potvrďte svůj e-mail</h2>
+      <p class="muted">Než si rezervujete první trénink, potvrďte prosím e-mail ${esc(ME.email)} kódem, který jsme vám poslali.</p>
+      <a class="btn" style="width:100%" href="#/verify">Zadat kód</a></div>`;
+    return;
+  }
   const [services, slots] = await Promise.all([api('/api/services'), api('/api/slots/open')]);
   let svc = services[0]?.id, slot = null;
   app.innerHTML = `
@@ -730,6 +808,7 @@ async function viewClientHome() {
   const first = esc(ME.name.split(' ')[0]);
   app.innerHTML = `
     <div class="mobile-stack">
+    ${needsVerify() ? `<a class="verify-banner" href="#/verify"><b>Potvrďte svůj e-mail</b><span>Bez potvrzení nejde rezervovat. Kód jsme poslali na ${esc(ME.email)}.</span></a>` : ''}
     ${sectionTitle('zap', 'Rychlé akce')}
     <a class="action-card" href="#/book">${icon('cart')}<span><b>Rezervovat trénink</b><small>Vyberte si čas, který vám vyhovuje</small></span></a>
 
