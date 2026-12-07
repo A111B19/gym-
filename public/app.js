@@ -292,6 +292,11 @@ function passwordCard() {
         <div class="field"><label>Nové heslo</label><input name="next" type="password" minlength="8" required autocomplete="new-password"></div>
         <p class="error"></p><button class="btn sm" type="submit">Změnit heslo</button></form>
     </div>
+    ${ME.role === 'client' ? `<div class="card section" id="health"><h3 style="margin-bottom:8px">Údaje o zdraví</h3>
+      <p class="muted">Pokud chcete trenérovi sdělit informace o svém zdraví (např. zranění, omezení nebo těhotenství), aby s nimi mohl počítat v cvičebním plánu,
+      potřebuje k tomu váš výslovný souhlas. Souhlas je dobrovolný, bez něj vám plán sestaví také, jen do něj nebude zapisovat údaje o zdraví.
+      Souhlas můžete kdykoli odvolat; trenér pak údaje o zdraví z plánu odstraní.</p>
+      <div id="health-state"></div></div>` : ''}
     ${ME.role === 'client' ? `<form class="card section" id="del"><h3 style="margin-bottom:8px">Vaše data</h3>
       <p class="muted">Podle GDPR si můžete stáhnout všechny své údaje nebo smazat účet. Smazání je nevratné a odstraní i vaše rezervace a cvičební plán. <a href="#/privacy" class="accent">Ochrana osobních údajů</a></p>
       <button type="button" class="btn ghost sm" id="export">Stáhnout moje data</button>
@@ -302,6 +307,28 @@ function bindPasswordCard() {
   const pw = $('#pw'), em = $('#em');
   if (pw) onSubmit(pw, async (d) => { await api('/api/me/password', { method: 'POST', body: d }); pw.reset(); toast('Heslo bylo změněno.'); });
   if (em) onSubmit(em, async (d) => { await api('/api/me/email', { method: 'POST', body: d }); await loadMe(); $('[name=current]', em).value = ''; toast('E-mail byl změněn.'); });
+  const hs = $('#health-state');
+  const drawHealth = () => {
+    if (!hs) return;
+    hs.innerHTML = ME.health_consent_at
+      ? `<p>Souhlas: <span class="badge ok">udělen ${fmtDate(ME.health_consent_at.replace(' ', 'T') + 'Z')}</span></p>
+         <button type="button" class="btn ghost sm" id="health-off">Odvolat souhlas</button>`
+      : `<label class="check"><input type="checkbox" id="health-check">
+           <span>Souhlasím, aby trenér zpracovával údaje o mém zdraví, které mu sám sdělím, za účelem sestavení bezpečného tréninku a cvičebního plánu (čl. 9 odst. 2 písm. a GDPR).</span></label>
+         <button type="button" class="btn sm" id="health-on" disabled>Udělit souhlas</button>`;
+    const chk = $('#health-check'), on = $('#health-on'), off = $('#health-off');
+    if (chk) chk.onchange = () => { on.disabled = !chk.checked; };
+    const set = async (consent) => {
+      try {
+        const r = await api('/api/me/health-consent', { method: 'POST', body: { consent } });
+        ME.health_consent_at = r.health_consent_at; drawHealth();
+        toast(consent ? 'Souhlas byl udělen.' : 'Souhlas byl odvolán.');
+      } catch (ex) { toast(ex.message, true); }
+    };
+    if (on) on.onclick = () => set(true);
+    if (off) off.onclick = () => { if (confirm('Odvolat souhlas se zpracováním údajů o zdraví?')) set(false); };
+  };
+  drawHealth();
   const ex = $('#export'), del = $('#del');
   if (ex) ex.onclick = async () => {
     const res = await fetch('/api/me/export');
@@ -356,7 +383,7 @@ function viewPrivacy() {
       <li>Zabezpečení a ochrana před zneužitím: oprávněný zájem (čl. 6 odst. 1 písm. f GDPR).</li>
       <li>Zákonné povinnosti, např. účetnictví u plateb na místě: čl. 6 odst. 1 písm. c GDPR.</li>
     </ul>
-    <p><b>Údaje o zdraví:</b> pokud trenérovi sdělíte informace o svém zdraví (např. zranění), zapíše je do plánu jen s vaším výslovným souhlasem (čl. 9 odst. 2 písm. a GDPR) a jen v rozsahu nutném pro bezpečný trénink. Souhlas můžete kdykoli odvolat.</p>
+    <p><b>Údaje o zdraví:</b> pokud trenérovi sdělíte informace o svém zdraví (např. zranění), zapíše je do plánu jen s vaším výslovným souhlasem (čl. 9 odst. 2 písm. a GDPR) a jen v rozsahu nutném pro bezpečný trénink. Souhlas udělíte i odvoláte v aplikaci v části Účet; po odvolání trenér údaje o zdraví z plánu odstraní.</p>
     <p>Údaje nepoužíváme k reklamě, neprodáváme je a nesledujeme vás.</p>
     <h2>4. Jak dlouho údaje uchováváme</h2>
     <p>Po dobu existence vašeho účtu. Když účet smažete, okamžitě odstraníme účet, rezervace i cvičební plán. Záznamy o neúspěšném přihlášení mažeme po 15 minutách. Účet, který 3 roky nepoužijete, můžeme po předchozím upozornění smazat.</p>
@@ -930,7 +957,9 @@ async function viewPlanEditor(id) {
 
   app.innerHTML = `
     <div class="page-head"><div><a href="#/admin/clients" class="muted">← Klienti</a><h1>Plán pro ${esc(client.name)}</h1>
-      <p class="muted">${esc(client.email)}</p></div>
+      <p class="muted">${esc(client.email)}</p>
+      ${client.health_consent_at ? `<span class="badge ok">Souhlas s údaji o zdraví: udělen ${fmtDate(client.health_consent_at.replace(' ', 'T') + 'Z')}</span>`
+        : '<p class="health-warn"><b>Klient nedal souhlas se zpracováním údajů o zdraví.</b> Do plánu nezapisujte zranění, nemoci, těhotenství ani jiné informace o zdraví. Pokud tam už nějaké jsou, odstraňte je.</p>'}</div>
       <div class="row" style="flex:0 0 auto"><button class="btn danger" id="delc">Smazat klienta</button><button class="btn ghost" id="preview">Náhled</button><button class="btn" id="save">Uložit plán</button></div></div>
     <div class="card">
       <div class="row"><div class="field"><label>Název plánu</label><input id="title" value="${esc(p.title)}"></div>

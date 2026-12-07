@@ -67,6 +67,8 @@ function ensureInit(env) {
       try { await env.DB.prepare('ALTER TABLE users ADD COLUMN terms_accepted_at TEXT').run(); } catch { /* column already exists */ }
       // when the client passed the age check (the date of birth itself is never stored)
       try { await env.DB.prepare('ALTER TABLE users ADD COLUMN age_confirmed_at TEXT').run(); } catch { /* column already exists */ }
+      // explicit consent to process health data (GDPR art. 9); NULL = not given or withdrawn
+      try { await env.DB.prepare('ALTER TABLE users ADD COLUMN health_consent_at TEXT').run(); } catch { /* column already exists */ }
       await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()).run();
       await env.DB.prepare(
         `INSERT INTO services (name, description, duration_min, price_cents)
@@ -137,7 +139,7 @@ async function startSession(env, request, userId) {
 async function currentUser(env, request) {
   const sid = parseCookies(request).sid;
   if (!sid) return null;
-  return (await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.role FROM sessions s JOIN users u ON u.id = s.user_id
+  return (await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.role, u.health_consent_at FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token = ? AND s.expires_at > ?`).bind(await sha256Hex(sid), Date.now()).first()) || null;
 }
 const clientIp = (request) => request.headers.get('cf-connecting-ip') || 'unknown';
@@ -251,8 +253,17 @@ route('POST', '/api/me/email', AUTH, async ({ env, request, user, body }) => {
 });
 
 // GDPR: access + portability (download everything we hold about you)
+// client gives or withdraws consent to health data processing
+route('POST', '/api/me/health-consent', AUTH, async ({ env, user, body }) => {
+  if (user.role !== 'client') return fail(400, 'Jen pro klienty.');
+  const give = body.consent === true;
+  await env.DB.prepare(`UPDATE users SET health_consent_at = ${give ? "datetime('now')" : 'NULL'} WHERE id = ?`).bind(user.id).run();
+  const u = await env.DB.prepare('SELECT health_consent_at FROM users WHERE id = ?').bind(user.id).first();
+  return json({ ok: true, health_consent_at: u.health_consent_at });
+});
+
 route('GET', '/api/me/export', AUTH, async ({ env, user }) => {
-  const account = await env.DB.prepare('SELECT id, name, email, phone, role, created_at, terms_accepted_at, age_confirmed_at FROM users WHERE id = ?').bind(user.id).first();
+  const account = await env.DB.prepare('SELECT id, name, email, phone, role, created_at, terms_accepted_at, age_confirmed_at, health_consent_at FROM users WHERE id = ?').bind(user.id).first();
   const bookings = (await env.DB.prepare(`SELECT b.id, b.status, b.cancelled_by, b.amount_cents, b.created_at, s.starts_at, s.ends_at, sv.name AS service
     FROM bookings b JOIN slots s ON s.id = b.slot_id JOIN services sv ON sv.id = b.service_id WHERE b.user_id = ? ORDER BY s.starts_at`).bind(user.id).all()).results;
   const p = await env.DB.prepare('SELECT data, updated_at FROM plans WHERE user_id = ?').bind(user.id).first();
@@ -396,13 +407,13 @@ route('POST', '/api/admin/services', TRAINER, async ({ env, body }) => {
 });
 
 route('GET', '/api/admin/clients', TRAINER, async ({ env }) =>
-  json((await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.created_at,
+  json((await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.created_at, u.health_consent_at,
       (SELECT COUNT(*) FROM bookings b WHERE b.user_id=u.id AND b.status='confirmed') AS sessions,
       (SELECT updated_at FROM plans p WHERE p.user_id=u.id) AS plan_updated
     FROM users u WHERE u.role='client' ORDER BY u.name`).all()).results));
 
 route('GET', '/api/admin/clients/(\\d+)/plan', TRAINER, async ({ env, params }) => {
-  const u = await env.DB.prepare("SELECT id, name, email FROM users WHERE id = ? AND role='client'").bind(Number(params[0])).first();
+  const u = await env.DB.prepare("SELECT id, name, email, health_consent_at FROM users WHERE id = ? AND role='client'").bind(Number(params[0])).first();
   if (!u) return fail(404, 'Klient nenalezen');
   const p = await env.DB.prepare('SELECT data, updated_at FROM plans WHERE user_id = ?').bind(u.id).first();
   return json({ client: u, plan: p ? JSON.parse(p.data) : null, updated_at: p ? p.updated_at : null });
