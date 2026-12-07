@@ -365,6 +365,7 @@ const opv = (key, label) => (OP[key] ? esc(OP[key]) : FILL(label));
 const OPERATOR = () => `${opv('name', 'jméno a příjmení nebo název firmy')}, IČO ${opv('ico', 'IČO')}, sídlo ${opv('address', 'adresa')}, e-mail ${opv('email', 'kontaktní e-mail')}, telefon ${opv('phone', 'telefon')}`;
 const legalPage = (title, body) => `<article class="legal"><h1>${title}</h1><p class="muted">Účinné od ${LEGAL_DATE}</p>${body}</article>`;
 
+// TODO: have a lawyer review the privacy policy, terms and cookie texts before going live.
 function viewPrivacy() {
   app.innerHTML = legalPage('Zásady ochrany osobních údajů', `
     <p>Vaše údaje chráníme a používáme jen k tomu, abyste si mohli rezervovat tréninky a vidět svůj cvičební plán. Níže najdete, co přesně zpracováváme a jaká máte práva podle nařízení EU 2016/679 (GDPR) a zákona č. 110/2019 Sb.</p>
@@ -375,16 +376,22 @@ function viewPrivacy() {
       <li><b>Údaje o účtu:</b> jméno, e-mail, telefon (nepovinný) a heslo. Heslo ukládáme jen jako zabezpečený otisk (PBKDF2 se solí), samotné heslo nikdo nevidí.</li>
       <li><b>Rezervace:</b> zvolené termíny a služby, jejich historie a zrušení.</li>
       <li><b>Cvičební plán:</b> cviky, cíle a poznámky, které vám napíše trenér.</li>
-      <li><b>Technické údaje:</b> IP adresa při neúspěšném přihlášení (ochrana proti hádání hesel, mažeme ji po 15 minutách) a přihlašovací cookie.</li>
+      <li><b>Ověření věku:</b> datum narození při registraci jen zkontrolujeme a neukládáme. Uložíme pouze datum, kdy ověření proběhlo.</li>
+      <li><b>Záznamy o souhlasech:</b> kdy jste přijali obchodní podmínky a kdy jste udělili, případně odvolali souhlas se zpracováním údajů o zdraví.</li>
+      <li><b>Technické údaje:</b> IP adresa při registraci a při neúspěšném přihlášení (ochrana proti hádání hesel a zneužití, mažeme ji po 15 minutách) a přihlašovací cookie.
+        Při každém načtení stránky navíc IP adresu a technické údaje o požadavku (např. typ prohlížeče) zpracovává náš poskytovatel hostingu Cloudflare, aby stránku mohl doručit a chránit ji před útoky.</li>
     </ul>
+    <p><b>Co je povinné:</b> jméno, e-mail, heslo a datum narození jsou nutné k vytvoření účtu a uzavření smlouvy, bez nich se zaregistrovat ani rezervovat nelze. Telefon a údaje o zdraví jsou dobrovolné.</p>
     <h2>3. Proč a na jakém právním základě</h2>
     <ul>
       <li>Vedení účtu, rezervace a cvičební plán: plnění smlouvy (čl. 6 odst. 1 písm. b GDPR).</li>
       <li>Zabezpečení a ochrana před zneužitím: oprávněný zájem (čl. 6 odst. 1 písm. f GDPR).</li>
+      <li>Ověření, že je klientovi alespoň 18 let: oprávněný zájem uzavírat smlouvy jen se zletilými (čl. 6 odst. 1 písm. f GDPR).</li>
       <li>Zákonné povinnosti, např. účetnictví u plateb na místě: čl. 6 odst. 1 písm. c GDPR.</li>
     </ul>
     <p><b>Údaje o zdraví:</b> pokud trenérovi sdělíte informace o svém zdraví (např. zranění), zapíše je do plánu jen s vaším výslovným souhlasem (čl. 9 odst. 2 písm. a GDPR) a jen v rozsahu nutném pro bezpečný trénink. Souhlas udělíte i odvoláte v aplikaci v části Účet; po odvolání trenér údaje o zdraví z plánu odstraní.</p>
     <p>Údaje nepoužíváme k reklamě, neprodáváme je a nesledujeme vás.</p>
+    <p><b>Automatizované rozhodování:</b> jediné automatické rozhodnutí je kontrola věku při registraci. Pokud ze zadaného data narození vyjde věk pod 18 let, registraci nelze dokončit. Pokud si myslíte, že jde o chybu, napište nám a posoudíme to osobně. Jinak automatizované rozhodování ani profilování nepoužíváme.</p>
     <h2>4. Jak dlouho údaje uchováváme</h2>
     <p>Po dobu existence vašeho účtu. Když účet smažete, okamžitě odstraníme účet, rezervace i cvičební plán. Záznamy o neúspěšném přihlášení mažeme po 15 minutách. Účet, který 3 roky nepoužijete, můžeme po předchozím upozornění smazat.</p>
     <h2>5. Kdo s údaji pracuje</h2>
@@ -401,7 +408,7 @@ function viewPrivacy() {
     <h2>7. Zabezpečení</h2>
     <p>Spojení je šifrované (HTTPS), hesla ukládáme jen jako otisk, opakované pokusy o přihlášení blokujeme, prohlížeči posíláme bezpečnostní hlavičky a ke klientským údajům má přístup jen trenér.</p>
     <h2>8. Cookies</h2>
-    <p>Používáme jen nezbytnou přihlašovací cookie. Podrobnosti najdete na stránce <a href="#/cookies">Cookies</a>.</p>
+    <p>Používáme jen nezbytné cookies: pro přihlášení a pro ochranu registrace. Podrobnosti najdete na stránce <a href="#/cookies">Cookies</a>.</p>
     <h2>9. Změny</h2>
     <p>Tyto zásady můžeme aktualizovat. O podstatných změnách vás informujeme v aplikaci nebo e-mailem.</p>`);
 }
