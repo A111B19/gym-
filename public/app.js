@@ -393,7 +393,7 @@ function viewPrivacy() {
     <p>Údaje nepoužíváme k reklamě, neprodáváme je a nesledujeme vás.</p>
     <p><b>Automatizované rozhodování:</b> jediné automatické rozhodnutí je kontrola věku při registraci. Pokud ze zadaného data narození vyjde věk pod 18 let, registraci nelze dokončit. Pokud si myslíte, že jde o chybu, napište nám a posoudíme to osobně. Jinak automatizované rozhodování ani profilování nepoužíváme.</p>
     <h2>4. Jak dlouho údaje uchováváme</h2>
-    <p>Po dobu existence vašeho účtu. Když účet smažete, okamžitě odstraníme účet, rezervace i cvičební plán. Záznamy o neúspěšném přihlášení mažeme po 15 minutách. Účet, který 3 roky nepoužijete, můžeme po předchozím upozornění smazat.</p>
+    <p>Po dobu existence vašeho účtu. Když účet smažete, okamžitě odstraníme účet, rezervace i cvičební plán. Záznamy o neúspěšném přihlášení mažeme po 15 minutách. Účet, který 3 roky nepoužijete (nepřihlásíte se a nemáte žádný trénink), trenér smaže i s rezervacemi a cvičebním plánem.</p>
     <h2>5. Kdo s údaji pracuje</h2>
     <p>Údaje vidí jen trenér (provozovatel). Aplikace běží na serverech společnosti Cloudflare, Inc., která pro nás zajišťuje hosting a databázi jako zpracovatel. Cloudflare může údaje zpracovávat i mimo EU; předání je chráněno rámcem EU–USA pro ochranu údajů (Data Privacy Framework) a standardními smluvními doložkami. Jiným osobám údaje nepředáváme, ledaže to vyžaduje zákon.</p>
     <h2>6. Vaše práva</h2>
@@ -924,7 +924,22 @@ async function viewClients() {
   app.innerHTML = `
     <div class="page-head"><div><h1>Klienti a plány</h1><p class="muted">Otevřete klienta a napište mu osobní cvičební plán. Uvidí ho ve své aplikaci.</p></div>
       <input id="q" placeholder="Hledat klienty…" style="max-width:280px"></div>
+    <div id="inactive"></div>
     <div class="card" id="cl"></div>`;
+  // GDPR storage limitation: accounts unused for 3 years should be deleted
+  const cutoff = new Date(); cutoff.setFullYear(cutoff.getFullYear() - 3);
+  const inactive = list.filter((c) => c.last_active && new Date(c.last_active.replace(' ', 'T') + 'Z') < cutoff);
+  if (inactive.length) $('#inactive').innerHTML = `<div class="card section" style="margin-bottom:24px">
+    <h3 style="margin-bottom:6px">Neaktivní déle než 3 roky (${inactive.length})</h3>
+    <p class="muted">Tito klienti se 3 roky nepřihlásili ani neměli trénink. Podle zásad ochrany osobních údajů jejich účty smažte. Smazáním zmizí i jejich rezervace a plán.</p>
+    ${inactive.map((c) => `<div class="list-item"><div><h3>${esc(c.name)}</h3><span class="muted">${esc(c.email)} · naposledy aktivní ${fmtDate(c.last_active.replace(' ', 'T') + 'Z')}</span></div>
+      <button class="btn danger sm" data-del-inactive="${c.id}" data-name="${esc(c.name)}">Smazat</button></div>`).join('')}</div>`;
+  app.onclick = async (e) => {
+    const b = e.target.closest('[data-del-inactive]'); if (!b) return;
+    if (!confirm(`Smazat klienta ${b.dataset.name} včetně rezervací a cvičebního plánu? Tento krok nejde vrátit.`)) return;
+    try { await api(`/api/admin/clients/${b.dataset.delInactive}`, { method: 'DELETE' }); toast('Klient byl smazán.'); viewClients(); }
+    catch (ex) { toast(ex.message, true); }
+  };
   const draw = (q = '') => {
     const rows = list.filter((c) => (c.name + c.email).toLowerCase().includes(q.toLowerCase()));
     $('#cl').innerHTML = rows.length ? rows.map((c) => `

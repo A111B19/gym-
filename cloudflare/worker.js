@@ -69,6 +69,8 @@ function ensureInit(env) {
       try { await env.DB.prepare('ALTER TABLE users ADD COLUMN age_confirmed_at TEXT').run(); } catch { /* column already exists */ }
       // explicit consent to process health data (GDPR art. 9); NULL = not given or withdrawn
       try { await env.DB.prepare('ALTER TABLE users ADD COLUMN health_consent_at TEXT').run(); } catch { /* column already exists */ }
+      // last time the user logged in or signed up (to find accounts unused for 3 years)
+      try { await env.DB.prepare('ALTER TABLE users ADD COLUMN last_login_at TEXT').run(); } catch { /* column already exists */ }
       await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()).run();
       await env.DB.prepare(
         `INSERT INTO services (name, description, duration_min, price_cents)
@@ -131,6 +133,7 @@ function checkAge(env, request, dob) {
 async function startSession(env, request, userId) {
   const token = randomToken();
   const maxAge = 30 * 24 * 3600;
+  await env.DB.prepare("UPDATE users SET last_login_at = datetime('now') WHERE id = ?").bind(userId).run();
   await env.DB.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)')
     .bind(await sha256Hex(token), userId, Date.now() + maxAge * 1000).run();
   const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
@@ -409,7 +412,10 @@ route('POST', '/api/admin/services', TRAINER, async ({ env, body }) => {
 route('GET', '/api/admin/clients', TRAINER, async ({ env }) =>
   json((await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.created_at, u.health_consent_at,
       (SELECT COUNT(*) FROM bookings b WHERE b.user_id=u.id AND b.status='confirmed') AS sessions,
-      (SELECT updated_at FROM plans p WHERE p.user_id=u.id) AS plan_updated
+      (SELECT updated_at FROM plans p WHERE p.user_id=u.id) AS plan_updated,
+      -- last activity: latest of sign-up, last login and last booked training (logins last at most 30 days)
+      MAX(u.created_at, COALESCE(u.last_login_at, ''),
+          COALESCE((SELECT MAX(replace(substr(s.starts_at, 1, 19), 'T', ' ')) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.user_id = u.id), '')) AS last_active
     FROM users u WHERE u.role='client' ORDER BY u.name`).all()).results));
 
 route('GET', '/api/admin/clients/(\\d+)/plan', TRAINER, async ({ env, params }) => {
