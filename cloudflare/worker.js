@@ -65,6 +65,8 @@ function ensureInit(env) {
       await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
       // when the client accepted the terms (added later, so add the column to older databases)
       try { await env.DB.prepare('ALTER TABLE users ADD COLUMN terms_accepted_at TEXT').run(); } catch { /* column already exists */ }
+      // when the client passed the age check (the date of birth itself is never stored)
+      try { await env.DB.prepare('ALTER TABLE users ADD COLUMN age_confirmed_at TEXT').run(); } catch { /* column already exists */ }
       await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()).run();
       await env.DB.prepare(
         `INSERT INTO services (name, description, duration_min, price_cents)
@@ -97,6 +99,33 @@ function parseCookies(request) {
   });
   return out;
 }
+// ---------- age check ----------
+// Sign-up is only for adults. The date of birth is checked and thrown away, never stored.
+// A failed check sets a cookie with no personal data that blocks sign-up for 24 hours.
+const minAge = (env) => Number(env.MIN_AGE || 18);
+const AGE_BLOCK = 'age_block';
+function ageFrom(dob) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dob || ''));
+  if (!m) return null;
+  const [y, mo, d] = m.slice(1).map(Number);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  const [ty, tm, td] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Prague' }).format(new Date()).split('-').map(Number);
+  const age = ty - y - (tm < mo || (tm === mo && td < d) ? 1 : 0);
+  return age < 0 || age > 120 ? null : age;
+}
+const ageBlocked = (request) => parseCookies(request)[AGE_BLOCK] === '1';
+const ageRefusal = (request) => json({ error: 'Je nám líto, registraci teď nemůžeme dokončit.', blocked: true }, 403, {
+  'set-cookie': `${AGE_BLOCK}=1; HttpOnly; Path=/; SameSite=Lax; Max-Age=86400${new URL(request.url).protocol === 'https:' ? '; Secure' : ''}`,
+});
+// returns a response when the date of birth is missing, invalid or too young, otherwise null
+function checkAge(env, request, dob) {
+  if (ageBlocked(request)) return ageRefusal(request);
+  const age = ageFrom(dob);
+  if (age === null) return fail(400, 'Zadejte platné datum narození.');
+  return age < minAge(env) ? ageRefusal(request) : null;
+}
+
 async function startSession(env, request, userId) {
   const token = randomToken();
   const maxAge = 30 * 24 * 3600;
@@ -152,7 +181,11 @@ const AUTH = 'auth', TRAINER = 'trainer';
 
 route('GET', '/api/config', null, async ({ env }) => { const c = cfg(env); return json({ currency: c.currency, cancelHours: c.cancelHours }); });
 
+route('POST', '/api/age-check', null, async ({ env, request, body }) => checkAge(env, request, body.dob) || json({ ok: true }));
+
 route('POST', '/api/register', null, async ({ env, request, body }) => {
+  const ageFail = checkAge(env, request, body.dob);
+  if (ageFail) return ageFail;
   if (await isBlocked(env, request)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
   await recordAttempt(env, request);
   const { name, email, password, phone } = body;
@@ -164,7 +197,7 @@ route('POST', '/api/register', null, async ({ env, request, body }) => {
   if (!/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Zadejte platný e-mail.');
   if (await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(String(email).trim()).first())
     return fail(409, 'Účet s tímto e-mailem už existuje.');
-  const r = await env.DB.prepare("INSERT INTO users (name, email, phone, pass_hash, terms_accepted_at) VALUES (?, ?, ?, ?, datetime('now'))")
+  const r = await env.DB.prepare("INSERT INTO users (name, email, phone, pass_hash, terms_accepted_at, age_confirmed_at) VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))")
     .bind(String(name).trim(), String(email).trim(), phone ? String(phone).trim() : null, await hashPassword(String(password))).run();
   const cookie = await startSession(env, request, r.meta.last_row_id);
   return json({ ok: true }, 200, { 'set-cookie': cookie });
@@ -219,7 +252,7 @@ route('POST', '/api/me/email', AUTH, async ({ env, request, user, body }) => {
 
 // GDPR: access + portability (download everything we hold about you)
 route('GET', '/api/me/export', AUTH, async ({ env, user }) => {
-  const account = await env.DB.prepare('SELECT id, name, email, phone, role, created_at, terms_accepted_at FROM users WHERE id = ?').bind(user.id).first();
+  const account = await env.DB.prepare('SELECT id, name, email, phone, role, created_at, terms_accepted_at, age_confirmed_at FROM users WHERE id = ?').bind(user.id).first();
   const bookings = (await env.DB.prepare(`SELECT b.id, b.status, b.cancelled_by, b.amount_cents, b.created_at, s.starts_at, s.ends_at, sv.name AS service
     FROM bookings b JOIN slots s ON s.id = b.slot_id JOIN services sv ON sv.id = b.service_id WHERE b.user_id = ? ORDER BY s.starts_at`).bind(user.id).all()).results;
   const p = await env.DB.prepare('SELECT data, updated_at FROM plans WHERE user_id = ?').bind(user.id).first();

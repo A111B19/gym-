@@ -13,7 +13,7 @@ async function api(url, opts = {}) {
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Něco se nepovedlo');
+  if (!res.ok) { const e = new Error(data.error || 'Něco se nepovedlo'); e.blocked = !!data.blocked; throw e; }
   return data;
 }
 function toast(msg, err = false) {
@@ -225,8 +225,39 @@ function viewLogin() {
     </div>`;
   onSubmit($('#f'), async (d) => { await api('/api/login', { method: 'POST', body: d }); await loadMe(); afterLogin(); });
 }
+let AGE_BLOCKED = false;
 function viewRegister() {
   if (ME) return afterLogin();
+  try { AGE_BLOCKED = AGE_BLOCKED || sessionStorage.getItem('navrh-age') === 'blocked'; } catch { /* storage blocked */ }
+  if (AGE_BLOCKED) {
+    app.innerHTML = `<div class="center-box card"><h2>Registrace není možná</h2>
+      <p class="muted">Je nám líto, registraci teď nemůžeme dokončit. Pokud máte dotaz, ozvěte se přímo trenérovi.</p>
+      <a class="btn ghost" style="width:100%" href="#/">Zpět na úvod</a></div>`;
+    return;
+  }
+  // step 1: only the date of birth, before any other personal data
+  app.innerHTML = `
+    <div class="center-box card">
+      <h2>Vytvořte si účet</h2><p class="muted">Nejdřív prosím zadejte své datum narození.</p>
+      <form id="age">
+        <div class="field"><label>Datum narození</label><input name="dob" type="date" required min="1900-01-01" max="${new Date().toISOString().slice(0, 10)}" autocomplete="bday"></div>
+        <p class="error"></p>
+        <button class="btn" style="width:100%" type="submit">Pokračovat</button>
+      </form>
+      <p class="muted" style="text-align:center">Už máte účet? <a href="#/login" class="accent">Přihlásit se</a></p>
+    </div>`;
+  onSubmit($('#age'), async ({ dob }) => {
+    try { await api('/api/age-check', { method: 'POST', body: { dob } }); }
+    catch (ex) {
+      if (!ex.blocked) throw ex;
+      AGE_BLOCKED = true; try { sessionStorage.setItem('navrh-age', 'blocked'); } catch { /* ignore */ }
+      return viewRegister();
+    }
+    registerDetails(dob);
+  });
+}
+// step 2: the rest of the sign-up form, shown only after the age check passed
+function registerDetails(dob) {
   app.innerHTML = `
     <div class="center-box card">
       <h2>Vytvořte si účet</h2><p class="muted">Zabere to 30 sekund. Potom si vyberete termín.</p>
@@ -242,7 +273,11 @@ function viewRegister() {
       </form>
       <p class="muted" style="text-align:center">Už máte účet? <a href="#/login" class="accent">Přihlásit se</a></p>
     </div>`;
-  onSubmit($('#f'), async (d) => { await api('/api/register', { method: 'POST', body: d }); await loadMe(); afterLogin(); });
+  onSubmit($('#f'), async (d) => {
+    try { await api('/api/register', { method: 'POST', body: { ...d, dob } }); }
+    catch (ex) { if (ex.blocked) { AGE_BLOCKED = true; try { sessionStorage.setItem('navrh-age', 'blocked'); } catch { /* ignore */ } return viewRegister(); } throw ex; }
+    await loadMe(); afterLogin();
+  });
 }
 
 function passwordCard() {
@@ -335,7 +370,7 @@ function viewTerms() {
     <h2>1. Úvodní ustanovení</h2>
     <p>Tyto podmínky upravují používání rezervační aplikace Návrh a poskytování tréninkových služeb provozovatelem: ${OPERATOR}. Vztahy, které tyto podmínky neupravují, se řídí zákonem č. 89/2012 Sb., občanský zákoník.</p>
     <h2>2. Uživatelský účet</h2>
-    <p>Registrací potvrzujete, že vám je alespoň 18 let, nebo že máte souhlas zákonného zástupce. Uvádějte pravdivé údaje a chraňte své heslo; za činnost na svém účtu odpovídáte. Při porušení podmínek může provozovatel účet zrušit.</p>
+    <p>Účet si mohou založit jen osoby, kterým je alespoň 18 let. Při registraci proto ověřujeme datum narození; samotné datum neukládáme, zaznamenáme jen, že ověření proběhlo. Uvádějte pravdivé údaje a chraňte své heslo; za činnost na svém účtu odpovídáte. Při porušení podmínek může provozovatel účet zrušit.</p>
     <h2>3. Rezervace a cena</h2>
     <p>Rezervace vzniká potvrzením termínu v aplikaci. Cena se řídí aktuálním ceníkem v aplikaci a platí se na místě v posilovně (${FILL('způsob platby, např. hotově nebo kartou')}). Ceny jsou uvedeny ${FILL('včetně DPH / provozovatel není plátcem DPH')}.</p>
     <h2>4. Zrušení a změny</h2>
@@ -360,6 +395,8 @@ function viewCookies() {
     <table>
       <thead><tr><th>Název</th><th>K čemu slouží</th><th>Jak dlouho</th><th>Druh</th></tr></thead>
       <tbody>
+        <tr><td>age_block</td><td>Nastaví se jen tehdy, když registraci nelze dokončit, a zabrání jejímu opakování. Neobsahuje žádné osobní údaje.</td><td>24 hodin</td><td>Nezbytná cookie (HttpOnly, Secure)</td></tr>
+        <tr><td>navrh-age</td><td>Stejný účel jako age_block, jen v rámci otevřené karty prohlížeče.</td><td>Do zavření karty</td><td>Úložiště relace prohlížeče</td></tr>
         <tr><td>sid</td><td>Udržuje vás přihlášené. Bez ní přihlášení nefunguje.</td><td>30 dní nebo do odhlášení</td><td>Nezbytná cookie (HttpOnly, Secure)</td></tr>
         <tr><td>navrh-cookies-ok</td><td>Pamatuje si, že jste zavřeli upozornění na cookies.</td><td>Dokud ji nesmažete</td><td>Místní úložiště prohlížeče</td></tr>
         <tr><td>Mezipaměť aplikace</td><td>Ukládá soubory aplikace, aby se rychleji načítala. Neobsahuje osobní údaje.</td><td>Do aktualizace aplikace</td><td>Mezipaměť prohlížeče</td></tr>
