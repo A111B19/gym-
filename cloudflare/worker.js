@@ -63,6 +63,9 @@ function ensureInit(env) {
   if (!ready) {
     ready = (async () => {
       await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+      // when the client accepted the terms (added later, so add the column to older databases)
+      try { await env.DB.prepare('ALTER TABLE users ADD COLUMN terms_accepted_at TEXT').run(); } catch { /* column already exists */ }
+      await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()).run();
       await env.DB.prepare(
         `INSERT INTO services (name, description, duration_min, price_cents)
          SELECT * FROM (
@@ -118,6 +121,22 @@ async function isBlocked(env, request) {
 const recordAttempt = (env, request) =>
   env.DB.prepare('INSERT INTO attempts (ip, ts) VALUES (?, ?)').bind(clientIp(request), Date.now()).run();
 
+// checks the current password; a wrong one counts towards the rate limit
+async function checkCurrent(env, request, body, u) {
+  const pw = String(body.current || '');
+  if (pw.length <= 200 && (await verifyPassword(pw, u.pass_hash))) return true;
+  await recordAttempt(env, request);
+  return false;
+}
+async function deleteClient(env, id) {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM bookings WHERE user_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM plans WHERE user_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
+    env.DB.prepare("DELETE FROM users WHERE id = ? AND role = 'client'").bind(id),
+  ]);
+}
+
 const BOOKING_SELECT = `
   SELECT b.id, b.status, b.payment_status, b.amount_cents, b.cancelled_by, b.created_at,
          s.starts_at, s.ends_at, sv.name AS service_name, sv.duration_min,
@@ -138,12 +157,15 @@ route('POST', '/api/register', null, async ({ env, request, body }) => {
   await recordAttempt(env, request);
   const { name, email, password, phone } = body;
   if (!name || !email || !password) return fail(400, 'Vyplňte jméno, e-mail a heslo.');
+  if (body.accept !== 'on' && body.accept !== true) return fail(400, 'Pro registraci je potřeba souhlasit s obchodními podmínkami.');
+  if (String(name).length > 100 || String(email).length > 200 || String(phone || '').length > 40 || String(password).length > 200)
+    return fail(400, 'Některý údaj je příliš dlouhý.');
   if (String(password).length < 8) return fail(400, 'Heslo musí mít alespoň 8 znaků.');
   if (!/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Zadejte platný e-mail.');
   if (await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(String(email).trim()).first())
     return fail(409, 'Účet s tímto e-mailem už existuje.');
-  const r = await env.DB.prepare('INSERT INTO users (name, email, phone, pass_hash) VALUES (?, ?, ?, ?)')
-    .bind(String(name).trim(), String(email).trim(), phone || null, await hashPassword(String(password))).run();
+  const r = await env.DB.prepare("INSERT INTO users (name, email, phone, pass_hash, terms_accepted_at) VALUES (?, ?, ?, ?, datetime('now'))")
+    .bind(String(name).trim(), String(email).trim(), phone ? String(phone).trim() : null, await hashPassword(String(password))).run();
   const cookie = await startSession(env, request, r.meta.last_row_id);
   return json({ ok: true }, 200, { 'set-cookie': cookie });
 });
@@ -151,7 +173,8 @@ route('POST', '/api/register', null, async ({ env, request, body }) => {
 route('POST', '/api/login', null, async ({ env, request, body }) => {
   if (await isBlocked(env, request)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
   const u = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(String(body.email || '').trim()).first();
-  if (!u || !(await verifyPassword(String(body.password || ''), u.pass_hash))) {
+  const pw = String(body.password || '');
+  if (!u || pw.length > 200 || !(await verifyPassword(pw, u.pass_hash))) {
     await recordAttempt(env, request);
     return fail(401, 'Špatný e-mail nebo heslo.');
   }
@@ -168,10 +191,12 @@ route('POST', '/api/logout', null, async ({ env, request }) => {
 route('GET', '/api/me', null, async ({ user }) => json({ user }));
 
 route('POST', '/api/me/password', AUTH, async ({ env, request, user, body }) => {
+  if (await isBlocked(env, request)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
   const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
-  if (!(await verifyPassword(String(body.current || ''), u.pass_hash))) return fail(400, 'Současné heslo není správné.');
+  if (!(await checkCurrent(env, request, body, u))) return fail(400, 'Současné heslo není správné.');
   const min = user.role === 'trainer' ? 10 : 8;
   if (String(body.next || '').length < min) return fail(400, `Nové heslo musí mít alespoň ${min} znaků.`);
+  if (String(body.next).length > 200) return fail(400, 'Heslo je příliš dlouhé.');
   const keep = await sha256Hex(parseCookies(request).sid || '');
   await env.DB.batch([
     env.DB.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').bind(await hashPassword(String(body.next)), user.id),
@@ -180,14 +205,43 @@ route('POST', '/api/me/password', AUTH, async ({ env, request, user, body }) => 
   return json({ ok: true });
 });
 
-route('POST', '/api/me/email', AUTH, async ({ env, user, body }) => {
+route('POST', '/api/me/email', AUTH, async ({ env, request, user, body }) => {
+  if (await isBlocked(env, request)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
   const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
-  if (!(await verifyPassword(String(body.current || ''), u.pass_hash))) return fail(400, 'Současné heslo není správné.');
+  if (!(await checkCurrent(env, request, body, u))) return fail(400, 'Současné heslo není správné.');
   const email = String(body.email || '').trim();
-  if (!/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Zadejte platný e-mail.');
+  if (!/^\S+@\S+\.\S+$/.test(email) || email.length > 200) return fail(400, 'Zadejte platný e-mail.');
   if (await env.DB.prepare('SELECT id FROM users WHERE email = ? AND id != ?').bind(email, user.id).first())
     return fail(409, 'Tento e-mail už používá jiný účet.');
   await env.DB.prepare('UPDATE users SET email = ? WHERE id = ?').bind(email, user.id).run();
+  return json({ ok: true });
+});
+
+// GDPR: access + portability (download everything we hold about you)
+route('GET', '/api/me/export', AUTH, async ({ env, user }) => {
+  const account = await env.DB.prepare('SELECT id, name, email, phone, role, created_at, terms_accepted_at FROM users WHERE id = ?').bind(user.id).first();
+  const bookings = (await env.DB.prepare(`SELECT b.id, b.status, b.cancelled_by, b.amount_cents, b.created_at, s.starts_at, s.ends_at, sv.name AS service
+    FROM bookings b JOIN slots s ON s.id = b.slot_id JOIN services sv ON sv.id = b.service_id WHERE b.user_id = ? ORDER BY s.starts_at`).bind(user.id).all()).results;
+  const p = await env.DB.prepare('SELECT data, updated_at FROM plans WHERE user_id = ?').bind(user.id).first();
+  return json({ exported_at: new Date().toISOString(), account, bookings, workout_plan: p ? { ...JSON.parse(p.data), updated_at: p.updated_at } : null },
+    200, { 'content-disposition': 'attachment; filename="navrh-moje-data.json"' });
+});
+
+// GDPR: erasure (the client deletes their own account)
+route('POST', '/api/me/delete', AUTH, async ({ env, request, user, body }) => {
+  if (user.role !== 'client') return fail(400, 'Účet správce nelze smazat.');
+  if (await isBlocked(env, request)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
+  const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
+  if (!(await checkCurrent(env, request, body, u))) return fail(400, 'Heslo není správné.');
+  await deleteClient(env, user.id);
+  return json({ ok: true }, 200, { 'set-cookie': 'sid=; Path=/; Max-Age=0' });
+});
+
+// the trainer deletes a client (e.g. when the client asks by e-mail)
+route('DELETE', '/api/admin/clients/(\\d+)', TRAINER, async ({ env, params }) => {
+  const u = await env.DB.prepare("SELECT id FROM users WHERE id = ? AND role='client'").bind(Number(params[0])).first();
+  if (!u) return fail(404, 'Klient nenalezen');
+  await deleteClient(env, u.id);
   return json({ ok: true });
 });
 
@@ -356,8 +410,16 @@ function serveAsset(pathname) {
   return new Response(binaryCache.get(key), { headers });
 }
 
+// Only our own files may run or load: blocks injected scripts, framing (clickjacking) and data leaks to other sites.
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; " +
+  "connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 function secure(res) {
   const h = new Headers(res.headers);
+  h.set('Content-Security-Policy', CSP);
+  h.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  h.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+  h.set('Cross-Origin-Opener-Policy', 'same-origin');
+  h.set('Cross-Origin-Resource-Policy', 'same-origin');
   h.set('X-Content-Type-Options', 'nosniff');
   h.set('X-Frame-Options', 'DENY');
   h.set('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -372,6 +434,12 @@ export default {
       if (!url.pathname.startsWith('/api/')) {
         const asset = request.method === 'GET' || request.method === 'HEAD' ? serveAsset(url.pathname) : null;
         return secure(asset || new Response('Not found', { status: 404 }));
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        // CSRF protection: a changing request must come from this site
+        const origin = request.headers.get('origin');
+        if (origin && origin !== url.origin) return secure(fail(403, 'Neplatný požadavek.'));
+        if (Number(request.headers.get('content-length') || 0) > 64 * 1024) return secure(fail(413, 'Požadavek je příliš velký.'));
       }
       await ensureInit(env);
       for (const r of routes) {

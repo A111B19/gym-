@@ -140,6 +140,7 @@ const routes = [
   [/^\/$/, viewHome], [/^\/programs$/, () => viewHome('programs')], [/^\/results$/, () => viewHome('results')],
   [/^\/contact$/, () => viewHome('contact')],
   [/^\/login$/, viewLogin], [/^\/register$/, viewRegister],
+  [/^\/privacy$/, viewPrivacy], [/^\/terms$/, viewTerms], [/^\/cookies$/, viewCookies],
   [/^\/home$/, viewClientHome, 'client'], [/^\/book$/, viewBook, 'client'],
   [/^\/bookings$/, viewMyBookings, 'client'], [/^\/plan$/, viewMyPlan, 'client'],
   [/^\/admin$/, viewAdmin, 'trainer'], [/^\/admin\/schedule$/, viewSchedule, 'trainer'],
@@ -201,8 +202,7 @@ async function viewHome(scrollTo) {
       <div class="card"><p>Máte před rezervací otázky? Napište mi kdykoli, odpovídám do pár hodin.</p>
         <p class="muted">E-mail: coach@coachalex.com</p>
         <a class="btn" href="${bookHref}">Rezervovat trénink</a></div>
-    </section>
-    <footer>© ${new Date().getFullYear()} Návrh</footer>`;
+    </section>`;
   if (typeof scrollTo === 'string') $('#' + scrollTo)?.scrollIntoView({ behavior: 'smooth' });
 }
 
@@ -231,10 +231,12 @@ function viewRegister() {
     <div class="center-box card">
       <h2>Vytvořte si účet</h2><p class="muted">Zabere to 30 sekund. Potom si vyberete termín.</p>
       <form id="f">
-        <div class="field"><label>Celé jméno</label><input name="name" required autocomplete="name"></div>
+        <div class="field"><label>Celé jméno</label><input name="name" required maxlength="100" autocomplete="name"></div>
         <div class="field"><label>E-mail</label><input name="email" type="email" required autocomplete="email"></div>
-        <div class="field"><label>Telefon (nepovinné)</label><input name="phone" type="tel" autocomplete="tel"></div>
-        <div class="field"><label>Heslo (min. 8 znaků)</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
+        <div class="field"><label>Telefon (nepovinné)</label><input name="phone" type="tel" maxlength="40" autocomplete="tel"></div>
+        <div class="field"><label>Heslo (min. 8 znaků)</label><input name="password" type="password" minlength="8" maxlength="200" required autocomplete="new-password"></div>
+        <label class="check"><input type="checkbox" name="accept" required>
+          <span>Souhlasím s <a href="#/terms" target="_blank" rel="noopener">obchodními podmínkami</a> a beru na vědomí <a href="#/privacy" target="_blank" rel="noopener">zásady ochrany osobních údajů</a>.</span></label>
         <p class="error"></p>
         <button class="btn" style="width:100%" type="submit">Vytvořit účet</button>
       </form>
@@ -254,12 +256,127 @@ function passwordCard() {
         <div class="field"><label>Současné heslo</label><input name="current" type="password" required autocomplete="current-password"></div>
         <div class="field"><label>Nové heslo</label><input name="next" type="password" minlength="8" required autocomplete="new-password"></div>
         <p class="error"></p><button class="btn sm" type="submit">Změnit heslo</button></form>
-    </div>`;
+    </div>
+    ${ME.role === 'client' ? `<form class="card section" id="del"><h3 style="margin-bottom:8px">Vaše data</h3>
+      <p class="muted">Podle GDPR si můžete stáhnout všechny své údaje nebo smazat účet. Smazání je nevratné a odstraní i vaše rezervace a cvičební plán. <a href="#/privacy" class="accent">Ochrana osobních údajů</a></p>
+      <button type="button" class="btn ghost sm" id="export">Stáhnout moje data</button>
+      <div class="field" style="margin-top:16px;max-width:360px"><label>Heslo pro potvrzení smazání</label><input name="current" type="password" required autocomplete="current-password"></div>
+      <p class="error"></p><button class="btn danger sm" type="submit">Smazat účet</button></form>` : ''}`;
 }
 function bindPasswordCard() {
   const pw = $('#pw'), em = $('#em');
   if (pw) onSubmit(pw, async (d) => { await api('/api/me/password', { method: 'POST', body: d }); pw.reset(); toast('Heslo bylo změněno.'); });
   if (em) onSubmit(em, async (d) => { await api('/api/me/email', { method: 'POST', body: d }); await loadMe(); $('[name=current]', em).value = ''; toast('E-mail byl změněn.'); });
+  const ex = $('#export'), del = $('#del');
+  if (ex) ex.onclick = async () => {
+    const res = await fetch('/api/me/export');
+    if (!res.ok) { toast('Stažení se nepovedlo.', true); return; }
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a'); a.href = url; a.download = 'navrh-moje-data.json';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+  if (del) onSubmit(del, async (d) => {
+    if (!confirm('Opravdu smazat účet? Tento krok nejde vrátit.')) return;
+    await api('/api/me/delete', { method: 'POST', body: d });
+    ME = null; location.hash = '#/'; toast('Účet byl smazán.');
+  });
+}
+
+// ---------- legal pages (GDPR, terms, cookies) ----------
+// Highlighted [doplňte: …] parts must be filled in by the operator before going live.
+const LEGAL_DATE = '7. 12. 2026';
+const FILL = (t) => `<span class="fill">[doplňte: ${t}]</span>`;
+const OPERATOR = `${FILL('jméno a příjmení nebo název firmy')}, IČO ${FILL('IČO')}, sídlo ${FILL('adresa')}, e-mail ${FILL('kontaktní e-mail')}, telefon ${FILL('telefon')}`;
+const legalPage = (title, body) => `<article class="legal"><h1>${title}</h1><p class="muted">Účinné od ${LEGAL_DATE}</p>${body}</article>`;
+
+function viewPrivacy() {
+  app.innerHTML = legalPage('Zásady ochrany osobních údajů', `
+    <p>Vaše údaje chráníme a používáme jen k tomu, abyste si mohli rezervovat tréninky a vidět svůj cvičební plán. Níže najdete, co přesně zpracováváme a jaká máte práva podle nařízení EU 2016/679 (GDPR) a zákona č. 110/2019 Sb.</p>
+    <h2>1. Kdo je správce</h2>
+    <p>${OPERATOR}.</p>
+    <h2>2. Jaké údaje zpracováváme</h2>
+    <ul>
+      <li><b>Údaje o účtu:</b> jméno, e-mail, telefon (nepovinný) a heslo. Heslo ukládáme jen jako zabezpečený otisk (PBKDF2 se solí), samotné heslo nikdo nevidí.</li>
+      <li><b>Rezervace:</b> zvolené termíny a služby, jejich historie a zrušení.</li>
+      <li><b>Cvičební plán:</b> cviky, cíle a poznámky, které vám napíše trenér.</li>
+      <li><b>Technické údaje:</b> IP adresa při neúspěšném přihlášení (ochrana proti hádání hesel, mažeme ji po 15 minutách) a přihlašovací cookie.</li>
+    </ul>
+    <h2>3. Proč a na jakém právním základě</h2>
+    <ul>
+      <li>Vedení účtu, rezervace a cvičební plán: plnění smlouvy (čl. 6 odst. 1 písm. b GDPR).</li>
+      <li>Zabezpečení a ochrana před zneužitím: oprávněný zájem (čl. 6 odst. 1 písm. f GDPR).</li>
+      <li>Zákonné povinnosti, např. účetnictví u plateb na místě: čl. 6 odst. 1 písm. c GDPR.</li>
+    </ul>
+    <p><b>Údaje o zdraví:</b> pokud trenérovi sdělíte informace o svém zdraví (např. zranění), zapíše je do plánu jen s vaším výslovným souhlasem (čl. 9 odst. 2 písm. a GDPR) a jen v rozsahu nutném pro bezpečný trénink. Souhlas můžete kdykoli odvolat.</p>
+    <p>Údaje nepoužíváme k reklamě, neprodáváme je a nesledujeme vás.</p>
+    <h2>4. Jak dlouho údaje uchováváme</h2>
+    <p>Po dobu existence vašeho účtu. Když účet smažete, okamžitě odstraníme účet, rezervace i cvičební plán. Záznamy o neúspěšném přihlášení mažeme po 15 minutách. Účet, který 3 roky nepoužijete, můžeme po předchozím upozornění smazat.</p>
+    <h2>5. Kdo s údaji pracuje</h2>
+    <p>Údaje vidí jen trenér (provozovatel). Aplikace běží na serverech společnosti Cloudflare, Inc., která pro nás zajišťuje hosting a databázi jako zpracovatel. Cloudflare může údaje zpracovávat i mimo EU; předání je chráněno rámcem EU–USA pro ochranu údajů (Data Privacy Framework) a standardními smluvními doložkami. Jiným osobám údaje nepředáváme, ledaže to vyžaduje zákon.</p>
+    <h2>6. Vaše práva</h2>
+    <ul>
+      <li><b>Přístup a přenositelnost:</b> v aplikaci v části Účet použijte „Stáhnout moje data“.</li>
+      <li><b>Oprava:</b> e-mail a heslo změníte v aplikaci, ostatní opravíme na požádání.</li>
+      <li><b>Výmaz:</b> v aplikaci použijte „Smazat účet“, nebo nám napište.</li>
+      <li><b>Omezení zpracování, námitka</b> proti zpracování na základě oprávněného zájmu a <b>odvolání souhlasu</b>.</li>
+      <li><b>Stížnost</b> u Úřadu pro ochranu osobních údajů, Pplk. Sochora 27, 170 00 Praha 7, www.uoou.cz.</li>
+    </ul>
+    <p>Žádosti vyřídíme bez zbytečného odkladu, nejpozději do 1 měsíce. Pište na ${FILL('kontaktní e-mail')}.</p>
+    <h2>7. Zabezpečení</h2>
+    <p>Spojení je šifrované (HTTPS), hesla ukládáme jen jako otisk, opakované pokusy o přihlášení blokujeme, prohlížeči posíláme bezpečnostní hlavičky a ke klientským údajům má přístup jen trenér.</p>
+    <h2>8. Cookies</h2>
+    <p>Používáme jen nezbytnou přihlašovací cookie. Podrobnosti najdete na stránce <a href="#/cookies">Cookies</a>.</p>
+    <h2>9. Změny</h2>
+    <p>Tyto zásady můžeme aktualizovat. O podstatných změnách vás informujeme v aplikaci nebo e-mailem.</p>`);
+}
+
+function viewTerms() {
+  app.innerHTML = legalPage('Obchodní podmínky', `
+    <h2>1. Úvodní ustanovení</h2>
+    <p>Tyto podmínky upravují používání rezervační aplikace Návrh a poskytování tréninkových služeb provozovatelem: ${OPERATOR}. Vztahy, které tyto podmínky neupravují, se řídí zákonem č. 89/2012 Sb., občanský zákoník.</p>
+    <h2>2. Uživatelský účet</h2>
+    <p>Registrací potvrzujete, že vám je alespoň 18 let, nebo že máte souhlas zákonného zástupce. Uvádějte pravdivé údaje a chraňte své heslo; za činnost na svém účtu odpovídáte. Při porušení podmínek může provozovatel účet zrušit.</p>
+    <h2>3. Rezervace a cena</h2>
+    <p>Rezervace vzniká potvrzením termínu v aplikaci. Cena se řídí aktuálním ceníkem v aplikaci a platí se na místě v posilovně (${FILL('způsob platby, např. hotově nebo kartou')}). Ceny jsou uvedeny ${FILL('včetně DPH / provozovatel není plátcem DPH')}.</p>
+    <h2>4. Zrušení a změny</h2>
+    <p>Rezervaci můžete zrušit v aplikaci nejpozději 24 hodin před začátkem tréninku, později jen po dohodě s trenérem. ${FILL('pravidla při nedostavení se, např. zda se účtuje cena')}. Provozovatel může termín zrušit z vážných důvodů (např. nemoc, uzavření posilovny); zrušení uvidíte v aplikaci a nic za něj neplatíte.</p>
+    <h2>5. Odstoupení od smlouvy</h2>
+    <p>Jde o službu pro volný čas poskytovanou v určitém termínu, proto podle § 1837 písm. j) občanského zákoníku nelze od smlouvy uzavřené na dálku odstoupit ve 14denní lhůtě. Termín ale můžete zrušit podle bodu 4.</p>
+    <h2>6. Zdraví a bezpečnost</h2>
+    <p>Cvičení je na vlastní odpovědnost. Před tréninkem informujte trenéra o zdravotních potížích, zraněních nebo těhotenství; pokud si nejste jisti, poraďte se s lékařem. Cvičební plán není lékařská rada. Dodržujte pokyny trenéra a provozní řád posilovny.</p>
+    <h2>7. Odpovědnost</h2>
+    <p>Provozovatel neodpovídá za škody vzniklé nedodržením pokynů trenéra nebo zamlčením zdravotních údajů, ani za krátkodobou nedostupnost aplikace. Tím nejsou dotčena práva spotřebitele podle zákona.</p>
+    <h2>8. Stížnosti a spory</h2>
+    <p>Stížnosti posílejte na ${FILL('kontaktní e-mail')}; vyřídíme je do 30 dnů. Spotřebitel se může obrátit na Českou obchodní inspekci (www.coi.cz), která zajišťuje mimosoudní řešení spotřebitelských sporů.</p>
+    <h2>9. Osobní údaje</h2>
+    <p>Jak chráníme vaše údaje, popisují <a href="#/privacy">Zásady ochrany osobních údajů</a>.</p>
+    <h2>10. Závěrečná ustanovení</h2>
+    <p>Tyto podmínky se řídí českým právem. Provozovatel je může změnit; o změně vás informuje v aplikaci a pokračováním v používání s ní souhlasíte.</p>`);
+}
+
+function viewCookies() {
+  app.innerHTML = legalPage('Cookies a ukládání v prohlížeči', `
+    <p>Používáme jen to, co je nezbytné pro fungování aplikace. Nepoužíváme žádné analytické, reklamní ani sledovací cookies a nenačítáme nic od třetích stran. Proto k tomu nepotřebujeme váš souhlas (§ 89 odst. 3 zákona č. 127/2005 Sb., o elektronických komunikacích).</p>
+    <table>
+      <thead><tr><th>Název</th><th>K čemu slouží</th><th>Jak dlouho</th><th>Druh</th></tr></thead>
+      <tbody>
+        <tr><td>sid</td><td>Udržuje vás přihlášené. Bez ní přihlášení nefunguje.</td><td>30 dní nebo do odhlášení</td><td>Nezbytná cookie (HttpOnly, Secure)</td></tr>
+        <tr><td>navrh-cookies-ok</td><td>Pamatuje si, že jste zavřeli upozornění na cookies.</td><td>Dokud ji nesmažete</td><td>Místní úložiště prohlížeče</td></tr>
+        <tr><td>Mezipaměť aplikace</td><td>Ukládá soubory aplikace, aby se rychleji načítala. Neobsahuje osobní údaje.</td><td>Do aktualizace aplikace</td><td>Mezipaměť prohlížeče</td></tr>
+      </tbody>
+    </table>
+    <p>Cookies můžete kdykoli smazat v nastavení prohlížeče; tím se odhlásíte.</p>`);
+}
+
+// short notice: only strictly necessary cookies, so no consent is needed, just information
+function cookieNotice() {
+  let seen = false;
+  try { seen = localStorage.getItem('navrh-cookies-ok') === '1'; } catch { /* storage blocked */ }
+  if (seen || $('.cookie-bar')) return;
+  document.body.insertAdjacentHTML('beforeend', `<div class="cookie-bar" role="region" aria-label="Cookies">
+    <p>Používáme jen nezbytné cookies pro přihlášení. Žádné sledování ani reklama. <a href="#/cookies">Více o cookies</a></p>
+    <button type="button" class="btn sm" id="cookie-ok">Rozumím</button></div>`);
+  $('#cookie-ok').onclick = () => { try { localStorage.setItem('navrh-cookies-ok', '1'); } catch { /* ignore */ } $('.cookie-bar').remove(); };
 }
 
 // ---------- client ----------
@@ -685,7 +802,7 @@ async function viewPlanEditor(id) {
   app.innerHTML = `
     <div class="page-head"><div><a href="#/admin/clients" class="muted">← Klienti</a><h1>Plán pro ${esc(client.name)}</h1>
       <p class="muted">${esc(client.email)}</p></div>
-      <div class="row" style="flex:0 0 auto"><button class="btn ghost" id="preview">Náhled</button><button class="btn" id="save">Uložit plán</button></div></div>
+      <div class="row" style="flex:0 0 auto"><button class="btn danger" id="delc">Smazat klienta</button><button class="btn ghost" id="preview">Náhled</button><button class="btn" id="save">Uložit plán</button></div></div>
     <div class="card">
       <div class="row"><div class="field"><label>Název plánu</label><input id="title" value="${esc(p.title)}"></div>
         <div class="field"><label>Cíl</label><input id="goal" value="${esc(p.goal)}" placeholder="např. zhubnout 8 kg, první shyb"></div></div>
@@ -719,6 +836,11 @@ async function viewPlanEditor(id) {
     catch (ex) { toast(ex.message, true); }
   };
   window.onbeforeunload = () => (dirty ? true : undefined);
+  $('#delc').onclick = async () => {
+    if (!confirm(`Smazat klienta ${client.name} včetně rezervací a cvičebního plánu? Tento krok nejde vrátit.`)) return;
+    try { await api(`/api/admin/clients/${id}`, { method: 'DELETE' }); dirty = false; location.hash = '#/admin/clients'; toast('Klient byl smazán.'); }
+    catch (ex) { toast(ex.message, true); }
+  };
 }
 
 async function viewServices() {
@@ -766,4 +888,6 @@ async function loadMe() { ME = (await api('/api/me')).user; }
 (async () => {
   [CONFIG] = await Promise.all([api('/api/config'), loadMe()]);
   router();
+  cookieNotice();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 })();

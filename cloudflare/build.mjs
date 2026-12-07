@@ -29,8 +29,8 @@ for await (const file of walk(pub)) {
   const key = '/' + relative(pub, file).split(sep).join('/');
   if (ext === '.png') { assets[key] = { type, b64: (await readFile(file)).toString('base64') }; continue; }
   let text = await readFile(file, 'utf8');
-  if (ext === '.js') text = (await transform(text, { minify: true, target: 'es2020' })).code;
-  if (ext === '.css') text = (await transform(text, { minify: true, loader: 'css' })).code;
+  if (ext === '.js') text = (await transform(text, { minify: true, target: 'es2020', charset: 'utf8' })).code;
+  if (ext === '.css') text = (await transform(text, { minify: true, loader: 'css', charset: 'utf8' })).code;
   assets[key] = { type, text };
 }
 await writeFile(join(root, 'cloudflare', 'assets.generated.js'), `export const ASSETS = ${JSON.stringify(assets)};\n`);
@@ -39,6 +39,6 @@ await mkdir(join(root, 'dist'), { recursive: true });
 await build({
   entryPoints: [join(root, 'cloudflare', 'worker.js')],
   bundle: true, format: 'esm', minify: true, target: 'es2022', platform: 'neutral', outfile: join(root, 'dist', 'worker.js'),
-  legalComments: 'none',
+  legalComments: 'none', charset: 'utf8',
 });
 console.log(`Built dist/worker.js with ${Object.keys(assets).length} embedded files`);

@@ -5,8 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Návrh — Osobní trénink</title>
   <meta name="description" content="Osobní tréninky a plány na míru. Rezervujte si termín online." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <meta name="theme-color" content="#0b0b0b" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
@@ -27,7 +25,12 @@
   <main id="app"></main>
   <nav class="tabbar" id="tabbar" aria-label="Hlavní nabídka"></nav>
   <div id="toast" class="toast" hidden></div>
+  <footer class="site-foot">
+    <span>© Návrh</span>
+    <a href="#/terms">Obchodní podmínky</a>
+    <a href="#/privacy">Ochrana osobních údajů</a>
+    <a href="#/cookies">Cookies</a>
+  </footer>
   <script src="/app.js"></script>
-  <script>if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));</script>
 </body>
 </html>
