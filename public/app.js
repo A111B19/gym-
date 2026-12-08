@@ -146,7 +146,7 @@ const routes = [
   [/^\/bookings$/, viewMyBookings, 'client'], [/^\/plan$/, viewMyPlan, 'client'], [/^\/chat$/, viewChat, 'client'],
   [/^\/admin\/chat$/, viewChatList, 'trainer'], [/^\/admin\/chat\/(\d+)$/, viewChatAdmin, 'trainer'],
   [/^\/admin$/, viewAdmin, 'trainer'], [/^\/admin\/schedule$/, viewSchedule, 'trainer'],
-  [/^\/admin\/clients$/, viewClients, 'trainer'], [/^\/admin\/clients\/(\d+)$/, viewPlanEditor, 'trainer'],
+  [/^\/admin\/clients$/, viewClients, 'trainer'], [/^\/admin\/clients\/(\d+)$/, viewPlanEditor, 'trainer'], [/^\/admin\/clients\/(\d+)\/balance$/, viewBalance, 'trainer'],
   [/^\/admin\/services$/, viewServices, 'trainer'],
 ];
 async function router() {
@@ -534,6 +534,7 @@ function viewPrivacy() {
       <li><b>Údaje o účtu:</b> jméno, e-mail, telefon (nepovinný) a heslo. Heslo ukládáme jen jako zabezpečený otisk (PBKDF2 se solí), samotné heslo nikdo nevidí.</li>
       <li><b>Rezervace:</b> zvolené termíny a služby, jejich historie a zrušení.</li>
       <li><b>Cvičební plán:</b> cviky, cíle a poznámky, které vám napíše trenér.</li>
+      <li><b>Evidence tréninků a plateb:</b> počet vašich tréninků, jejich cena a platby, které jste trenérovi zaplatili, aby bylo možné vyúčtování. Vidíte je vy v datech ke stažení a trenér.</li>
       <li><b>Zprávy:</b> text zpráv mezi vámi a trenérem, čas odeslání a přečtení. Vidíte je jen vy a trenér.</li>
       <li><b>E-mailové kódy:</b> na váš e-mail posíláme jen jednorázové kódy pro potvrzení adresy a obnovu hesla (žádnou reklamu). Kód ukládáme jen jako zabezpečený otisk a po 15 minutách nebo po použití ho mažeme. Zaznamenáme také, kdy jste e-mail potvrdili.</li>
       <li><b>Ověření věku:</b> datum narození při registraci jen zkontrolujeme a neukládáme. Uložíme pouze datum, kdy ověření proběhlo.</li>
@@ -1111,8 +1112,10 @@ async function viewClients() {
     const rows = list.filter((c) => (c.name + c.email).toLowerCase().includes(q.toLowerCase()));
     $('#cl').innerHTML = rows.length ? rows.map((c) => `
       <div class="list-item"><div><h3>${esc(c.name)}</h3>
-        <span class="muted">${esc(c.email)}${c.phone ? ' · ' + esc(c.phone) : ''} · ${c.sessions} ${plural(c.sessions, 'trénink', 'tréninky', 'tréninků')}</span></div>
+        <span class="muted">${esc(c.email)}${c.phone ? ' · ' + esc(c.phone) : ''}</span>
+        <span class="bal-line">Absolvováno: <b>${c.done}</b> · Rezervováno: <b>${c.upcoming}</b> · K zaplacení: <b class="${c.charged_cents - c.paid_cents > 0 ? 'owe' : ''}">${money(c.charged_cents - c.paid_cents)}</b></span></div>
         <div class="row" style="flex:0 0 auto;align-items:center">
+          <a class="btn ghost sm" href="#/admin/clients/${c.id}/balance">Zůstatek</a>
           ${c.plan_updated ? `<span class="badge ok">Plán aktualizován ${fmtDate(c.plan_updated + 'Z')}</span>` : '<span class="badge warn">Zatím bez plánu</span>'}
           <a class="btn sm" href="#/admin/clients/${c.id}">${c.plan_updated ? 'Upravit plán' : 'Vytvořit plán'}</a></div></div>`).join('')
       : '<div class="empty">Zatím žádní klienti. Až se někdo zaregistruje, objeví se tady.</div>';
@@ -1121,6 +1124,45 @@ async function viewClients() {
   draw();
 }
 
+async function viewBalance(id) {
+  const load = () => api(`/api/admin/clients/${id}/balance`);
+  let d = await load();
+  const draw = () => {
+    const owe = d.balance_cents;
+    app.innerHTML = `
+      <div class="page-head"><div><a href="#/admin/clients" class="muted">← Klienti</a><h1>Zůstatek: ${esc(d.client.name)}</h1>
+        <p class="muted">${esc(d.client.email)} · <a class="accent" href="#/admin/clients/${d.client.id}">Plán cvičení</a> · <a class="accent" href="#/admin/chat/${d.client.id}">Zprávy</a></p></div></div>
+      <div class="grid c3 bal-tiles">
+        <div class="card"><small class="muted">Absolvované tréninky</small><b class="big">${d.done}</b></div>
+        <div class="card"><small class="muted">Rezervované (budoucí)</small><b class="big">${d.upcoming}</b></div>
+        <div class="card"><small class="muted">Celkem za tréninky</small><b class="big">${money(d.charged_cents)}</b></div>
+        <div class="card"><small class="muted">Zaplaceno</small><b class="big">${money(d.paid_cents)}</b></div>
+        <div class="card ${owe > 0 ? 'bal-owe' : ''}"><small class="muted">${owe < 0 ? 'Přeplaceno' : 'K zaplacení'}</small><b class="big">${money(Math.abs(owe))}</b></div>
+      </div>
+      <p class="muted" style="margin:10px 0 0">Každá nová rezervace se klientovi hned připíše na účet a zrušená rezervace se odečte. Cena je ta, která platila v den rezervace.</p>
+      <div class="card section"><h3 style="margin-bottom:10px">Zapsat přijatou platbu</h3>
+        <form id="pf" class="row" style="align-items:flex-end">
+          <div class="field" style="flex:0 1 160px"><label>Částka</label><input name="amount" type="number" step="0.01" min="0.01" required placeholder="např. 1200"></div>
+          <div class="field"><label>Poznámka (nepovinné)</label><input name="note" maxlength="200" placeholder="např. hotově, 4 tréninky"></div>
+          <button class="btn" type="submit" style="flex:0 0 auto">Přidat platbu</button></form><p class="error"></p></div>
+      <div class="grid c2 section">
+        <div class="card"><h3 style="margin-bottom:8px">Tréninky (${d.sessions.length})</h3>
+          ${d.sessions.length ? d.sessions.map((x) => `<div class="list-item"><div><h3>${esc(x.service)}</h3><span class="muted">${fmtFull(x.starts_at)}</span></div>
+            <div style="text-align:right"><b>${money(x.amount_cents)}</b><br><span class="badge ${x.done ? '' : 'ok'}">${x.done ? 'Proběhlo' : 'Rezervováno'}</span></div></div>`).join('')
+            : '<p class="muted">Zatím žádné potvrzené tréninky.</p>'}</div>
+        <div class="card"><h3 style="margin-bottom:8px">Platby (${d.payments.length})</h3>
+          ${d.payments.length ? d.payments.map((p) => `<div class="list-item"><div><h3>${money(p.amount_cents)}</h3><span class="muted">${fmtDate(p.created_at.replace(' ', 'T') + 'Z')}${p.note ? ' · ' + esc(p.note) : ''}</span></div>
+            <button class="btn danger sm" data-delpay="${p.id}">Smazat</button></div>`).join('')
+            : '<p class="muted">Zatím žádné platby.</p>'}</div>
+      </div>`;
+    onSubmit($('#pf'), async (f) => { d = { ...d, ...(await api(`/api/admin/clients/${id}/payments`, { method: 'POST', body: f })) }; toast('Platba byla zapsána.'); draw(); });
+    app.onclick = async (e) => {
+      const b = e.target.closest('[data-delpay]'); if (!b || !confirm('Smazat tuto platbu?')) return;
+      try { d = { ...d, ...(await api(`/api/admin/payments/${b.dataset.delpay}`, { method: 'DELETE' })) }; draw(); } catch (ex) { toast(ex.message, true); }
+    };
+  };
+  draw();
+}
 async function viewPlanEditor(id) {
   const { client, plan } = await api(`/api/admin/clients/${id}/plan`);
   const p = plan || { title: `Plán – ${client.name.split(' ')[0]}`, goal: '', notes: '',
@@ -1146,7 +1188,7 @@ async function viewPlanEditor(id) {
 
   app.innerHTML = `
     <div class="page-head"><div><a href="#/admin/clients" class="muted">← Klienti</a><h1>Plán pro ${esc(client.name)}</h1>
-      <p class="muted">${esc(client.email)}</p>
+      <p class="muted">${esc(client.email)} · <a class="accent" href="#/admin/clients/${client.id}/balance">Zůstatek a platby</a></p>
       ${client.health_consent_at ? `<span class="badge ok">Souhlas s údaji o zdraví: udělen ${fmtDate(client.health_consent_at.replace(' ', 'T') + 'Z')}</span>`
         : '<p class="health-warn"><b>Klient nedal souhlas se zpracováním údajů o zdraví.</b> Do plánu nezapisujte zranění, nemoci, těhotenství ani jiné informace o zdraví. Pokud tam už nějaké jsou, odstraňte je.</p>'}</div>
       <div class="row" style="flex:0 0 auto"><button class="btn danger" id="delc">Smazat klienta</button><button class="btn ghost" id="preview">Náhled</button><button class="btn" id="save">Uložit plán</button></div></div>

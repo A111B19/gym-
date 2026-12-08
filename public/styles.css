@@ -491,3 +491,12 @@ input, select, textarea { box-shadow: inset 0 3px 7px rgba(0,0,0,.65); }
   border: 1px solid rgba(255,190,60,.35); color: #ffc04a; text-decoration: none; }
 .verify-banner b { display: block; margin-bottom: 2px; }
 .verify-banner span { font-size: 14px; color: #f3d9a6; }
+
+/* ===== balance (trainer) ===== */
+.bal-line { display: block; margin-top: 4px; font-size: 14px; color: var(--muted); }
+.bal-line b { color: var(--text); }
+.bal-line b.owe { color: #ffc04a; }
+.bal-tiles .card { display: flex; flex-direction: column; gap: 4px; }
+.bal-tiles .big { font-size: 28px; font-weight: 800; }
+.bal-owe { box-shadow: 0 0 0 1px rgba(255,190,60,.5); }
+.bal-owe .big { color: #ffc04a; }

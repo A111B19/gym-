@@ -63,6 +63,11 @@ const SCHEMA = [
     sender TEXT NOT NULL CHECK (sender IN ('client','trainer')), body TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')), read_at TEXT)`,
   `CREATE INDEX IF NOT EXISTS messages_client ON messages(client_id, id)`,
+  // payments the trainer received from a client (balance = booked trainings minus payments)
+  `CREATE TABLE IF NOT EXISTS payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    amount_cents INTEGER NOT NULL, note TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  `CREATE INDEX IF NOT EXISTS payments_client ON payments(client_id)`,
   // one-time e-mail codes (verify e-mail, reset password); only a hash of the code is stored
   `CREATE TABLE IF NOT EXISTS email_codes (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, purpose TEXT NOT NULL CHECK (purpose IN ('verify','reset')),
@@ -184,6 +189,7 @@ async function deleteClient(env, id) {
     env.DB.prepare('DELETE FROM plans WHERE user_id = ?').bind(id),
     env.DB.prepare('DELETE FROM messages WHERE client_id = ?').bind(id),
     env.DB.prepare('DELETE FROM email_codes WHERE user_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM payments WHERE client_id = ?').bind(id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
     env.DB.prepare("DELETE FROM users WHERE id = ? AND role = 'client'").bind(id),
   ]);
@@ -386,7 +392,8 @@ route('GET', '/api/me/export', AUTH, async ({ env, user }) => {
     FROM bookings b JOIN slots s ON s.id = b.slot_id JOIN services sv ON sv.id = b.service_id WHERE b.user_id = ? ORDER BY s.starts_at`).bind(user.id).all()).results;
   const p = await env.DB.prepare('SELECT data, updated_at FROM plans WHERE user_id = ?').bind(user.id).first();
   const messages = (await env.DB.prepare('SELECT sender, body, created_at, read_at FROM messages WHERE client_id = ? ORDER BY id').bind(user.id).all()).results;
-  return json({ exported_at: new Date().toISOString(), account, bookings, workout_plan: p ? { ...JSON.parse(p.data), updated_at: p.updated_at } : null, messages },
+  const payments = (await env.DB.prepare('SELECT amount_cents, note, created_at FROM payments WHERE client_id = ? ORDER BY id').bind(user.id).all()).results;
+  return json({ exported_at: new Date().toISOString(), account, bookings, workout_plan: p ? { ...JSON.parse(p.data), updated_at: p.updated_at } : null, messages, payments },
     200, { 'content-disposition': 'attachment; filename="navrh-moje-data.json"' });
 });
 
@@ -579,12 +586,48 @@ route('POST', '/api/admin/chats/(\\d+)', TRAINER, async ({ env, params, body }) 
 route('GET', '/api/admin/clients', TRAINER, async ({ env }) =>
   json((await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.created_at, u.health_consent_at,
       (SELECT COUNT(*) FROM bookings b WHERE b.user_id=u.id AND b.status='confirmed') AS sessions,
+      (SELECT COUNT(*) FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.user_id=u.id AND b.status='confirmed' AND s.ends_at <= ?1) AS done,
+      (SELECT COUNT(*) FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.user_id=u.id AND b.status='confirmed' AND s.ends_at > ?1) AS upcoming,
+      COALESCE((SELECT SUM(b.amount_cents) FROM bookings b WHERE b.user_id=u.id AND b.status='confirmed'), 0) AS charged_cents,
+      COALESCE((SELECT SUM(p.amount_cents) FROM payments p WHERE p.client_id=u.id), 0) AS paid_cents,
       (SELECT updated_at FROM plans p WHERE p.user_id=u.id) AS plan_updated,
       -- last activity: latest of sign-up, last login and last booked training (logins last at most 30 days)
       MAX(u.created_at, COALESCE(u.last_login_at, ''),
           COALESCE((SELECT MAX(replace(substr(s.starts_at, 1, 19), 'T', ' ')) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.user_id = u.id), ''),
           COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.client_id = u.id AND m.sender = 'client'), '')) AS last_active
-    FROM users u WHERE u.role='client' ORDER BY u.name`).all()).results));
+    FROM users u WHERE u.role='client' ORDER BY u.name`).bind(new Date().toISOString()).all()).results));
+
+// ---------- balance: what a client has had and owes (trainer only) ----------
+async function balanceOf(env, clientId) {
+  const now = new Date().toISOString();
+  const sessions = (await env.DB.prepare(`SELECT b.id, b.status, b.amount_cents, s.starts_at, s.ends_at, sv.name AS service
+    FROM bookings b JOIN slots s ON s.id = b.slot_id JOIN services sv ON sv.id = b.service_id
+    WHERE b.user_id = ? AND b.status = 'confirmed' ORDER BY s.starts_at DESC`).bind(clientId).all()).results
+    .map((x) => ({ ...x, done: x.ends_at <= now }));
+  const payments = (await env.DB.prepare('SELECT id, amount_cents, note, created_at FROM payments WHERE client_id = ? ORDER BY id DESC').bind(clientId).all()).results;
+  const charged = sessions.reduce((a, x) => a + x.amount_cents, 0), paid = payments.reduce((a, x) => a + x.amount_cents, 0);
+  return { sessions, payments, done: sessions.filter((x) => x.done).length, upcoming: sessions.filter((x) => !x.done).length,
+    charged_cents: charged, paid_cents: paid, balance_cents: charged - paid };
+}
+const clientRow = (env, id) => env.DB.prepare("SELECT id, name, email FROM users WHERE id = ? AND role = 'client'").bind(Number(id)).first();
+route('GET', '/api/admin/clients/(\\d+)/balance', TRAINER, async ({ env, params }) => {
+  const c = await clientRow(env, params[0]);
+  return c ? json({ client: c, ...(await balanceOf(env, c.id)) }) : fail(404, 'Klient nenalezen');
+});
+route('POST', '/api/admin/clients/(\\d+)/payments', TRAINER, async ({ env, params, body }) => {
+  const c = await clientRow(env, params[0]);
+  if (!c) return fail(404, 'Klient nenalezen');
+  const cents = Math.round(Number(body.amount) * 100);
+  if (!Number.isFinite(cents) || cents <= 0 || cents > 100000000) return fail(400, 'Zadejte platnou částku.');
+  await env.DB.prepare('INSERT INTO payments (client_id, amount_cents, note) VALUES (?, ?, ?)').bind(c.id, cents, String(body.note || '').trim().slice(0, 200) || null).run();
+  return json({ ok: true, ...(await balanceOf(env, c.id)) });
+});
+route('DELETE', '/api/admin/payments/(\\d+)', TRAINER, async ({ env, params }) => {
+  const p = await env.DB.prepare('SELECT client_id FROM payments WHERE id = ?').bind(Number(params[0])).first();
+  if (!p) return fail(404, 'Platba nenalezena');
+  await env.DB.prepare('DELETE FROM payments WHERE id = ?').bind(Number(params[0])).run();
+  return json({ ok: true, ...(await balanceOf(env, p.client_id)) });
+});
 
 route('GET', '/api/admin/clients/(\\d+)/plan', TRAINER, async ({ env, params }) => {
   const u = await env.DB.prepare("SELECT id, name, email, health_consent_at FROM users WHERE id = ? AND role='client'").bind(Number(params[0])).first();
