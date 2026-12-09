@@ -87,6 +87,8 @@ function ensureInit(env) {
       try { await env.DB.prepare('ALTER TABLE users ADD COLUMN health_consent_at TEXT').run(); } catch { /* column already exists */ }
       // last time the user logged in or signed up (to find accounts unused for 3 years)
       try { await env.DB.prepare('ALTER TABLE users ADD COLUMN last_login_at TEXT').run(); } catch { /* column already exists */ }
+      // 1 = the trainer logged in with an easy-to-guess password (the app keeps asking to change it)
+      try { await env.DB.prepare('ALTER TABLE users ADD COLUMN weak_pw INTEGER NOT NULL DEFAULT 0').run(); } catch { /* column already exists */ }
       try {
         await env.DB.prepare('ALTER TABLE users ADD COLUMN email_verified_at TEXT').run();
         await env.DB.prepare('UPDATE users SET email_verified_at = created_at').run();
@@ -163,9 +165,10 @@ async function startSession(env, request, userId) {
 async function currentUser(env, request) {
   const sid = parseCookies(request).sid;
   if (!sid) return null;
-  return (await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.role, u.health_consent_at, u.email_verified_at FROM sessions s JOIN users u ON u.id = s.user_id
+  return (await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.role, u.health_consent_at, u.email_verified_at, u.weak_pw FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.token = ? AND s.expires_at > ?`).bind(await sha256Hex(sid), Date.now()).first()) || null;
 }
+const clearSid = (request) => `sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${new URL(request.url).protocol === 'https:' ? '; Secure' : ''}`;
 const clientIp = (request) => request.headers.get('cf-connecting-ip') || 'unknown';
 // Blocks an address after 10 failed logins / sign-ups in 15 minutes. Successful logins are not counted.
 async function isBlocked(env, request) {
@@ -175,6 +178,30 @@ async function isBlocked(env, request) {
 }
 const recordAttempt = (env, request) =>
   env.DB.prepare('INSERT INTO attempts (ip, ts) VALUES (?, ?)').bind(clientIp(request), Date.now()).run();
+// The same table also counts failures per account (key like "login:a@b.cz"), so guessing from many IP addresses is limited too.
+async function keyBlocked(env, key, max) {
+  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM attempts WHERE ip = ? AND ts > ?').bind(key, Date.now() - 15 * 60000).first();
+  return row.n >= max;
+}
+const recordKey = (env, key) => env.DB.prepare('INSERT INTO attempts (ip, ts) VALUES (?, ?)').bind(key, Date.now()).run();
+const ACCOUNT_MAX = 20; // wrong passwords per account per 15 minutes (from any IP)
+const CODE_MAX = 10;    // wrong e-mail codes per account per 15 minutes
+// Easy-to-guess passwords that attackers try first.
+const COMMON_PW = new Set(['12345678', '123456789', '1234567890', '12345678910', '0123456789', '11111111', '00000000', '87654321', '123123123',
+  'password', 'password1', 'password12', 'password123', 'passw0rd', 'heslo123', 'heslo1234', 'hesloheslo', 'qwertyuiop', 'qwertzuiop', 'qwerty123',
+  'qwertz123', 'asdfghjkl', 'iloveyou', 'abc12345', 'abcd1234', 'a1234567', 'letmein1', 'welcome1', 'admin123', 'administrator',
+  'trener123', 'trenink123', 'navrh123', 'fitness1', 'posilovna', 'sunshine1', 'football1', 'monkey123', 'dragon123', '1q2w3e4r', '1qaz2wsx']);
+function weakPassword(pw, email = '') {
+  const p = String(pw).toLowerCase();
+  if (COMMON_PW.has(p)) return true;
+  if (/^(.)\1+$/.test(p)) return true;                                  // the same character repeated
+  if (/^\d+$/.test(p) && ('01234567890123456789'.includes(p) || '98765432109876543210'.includes(p))) return true; // 12345678…
+  const local = String(email).toLowerCase().split('@')[0];
+  return local.length >= 4 && p.includes(local);                          // contains the e-mail name
+}
+const WEAK_MSG = 'Toto heslo je příliš snadné na uhodnutí. Zvolte prosím jiné (např. tři náhodná slova).';
+// a stored hash used when the e-mail does not exist, so a wrong e-mail takes as long as a wrong password
+let dummyHash = null;
 
 // checks the current password; a wrong one counts towards the rate limit
 async function checkCurrent(env, request, body, u) {
@@ -238,10 +265,12 @@ async function sendCode(env, user, purpose) {
 }
 // checks a code; wrong codes count, and after 5 wrong tries the code stops working
 async function useCode(env, userId, purpose, code) {
+  if (await keyBlocked(env, `code:${userId}`, CODE_MAX)) return 'Příliš mnoho pokusů. Zkuste to za pár minut.';
   const row = await env.DB.prepare('SELECT * FROM email_codes WHERE user_id = ? AND purpose = ?').bind(userId, purpose).first();
   if (!row || row.expires_at < Date.now() || row.tries >= CODE_TRIES) return 'Kód vypršel. Požádejte o nový.';
   if (!/^\d{6}$/.test(String(code || '').trim()) || (await codeHash(userId, purpose, String(code).trim())) !== row.code_hash) {
     await env.DB.prepare('UPDATE email_codes SET tries = tries + 1 WHERE user_id = ? AND purpose = ?').bind(userId, purpose).run();
+    await recordKey(env, `code:${userId}`);
     return row.tries + 1 >= CODE_TRIES ? 'Kód byl zadán špatně příliš mnohokrát. Požádejte o nový.' : 'Kód není správný.';
   }
   await env.DB.prepare('DELETE FROM email_codes WHERE user_id = ? AND purpose = ?').bind(userId, purpose).run();
@@ -267,6 +296,7 @@ route('POST', '/api/register', null, async ({ env, request, body }) => {
     return fail(400, 'Některý údaj je příliš dlouhý.');
   if (String(password).length < 8) return fail(400, 'Heslo musí mít alespoň 8 znaků.');
   if (!/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Zadejte platný e-mail.');
+  if (weakPassword(password, email)) return fail(400, WEAK_MSG);
   if (await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(String(email).trim()).first())
     return fail(409, 'Účet s tímto e-mailem už existuje.');
   const r = await env.DB.prepare("INSERT INTO users (name, email, phone, pass_hash, terms_accepted_at, age_confirmed_at) VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))")
@@ -313,12 +343,13 @@ route('POST', '/api/password/reset', null, async ({ env, request, body }) => {
   const pw = String(body.password || '');
   if (pw.length < 8) return fail(400, 'Heslo musí mít alespoň 8 znaků.');
   if (pw.length > 200) return fail(400, 'Heslo je příliš dlouhé.');
+  if (weakPassword(pw, body.email)) return fail(400, WEAK_MSG);
   const u = await env.DB.prepare('SELECT id, role FROM users WHERE email = ?').bind(String(body.email || '').trim()).first();
   const err = u ? await useCode(env, u.id, 'reset', body.code) : 'Kód není správný.';
   if (err) { await recordAttempt(env, request); return fail(400, err); }
   // the code arrived by e-mail, so the address is confirmed as well
   await env.DB.batch([
-    env.DB.prepare("UPDATE users SET pass_hash = ?, email_verified_at = COALESCE(email_verified_at, datetime('now')) WHERE id = ?").bind(await hashPassword(pw), u.id),
+    env.DB.prepare("UPDATE users SET pass_hash = ?, weak_pw = 0, email_verified_at = COALESCE(email_verified_at, datetime('now')) WHERE id = ?").bind(await hashPassword(pw), u.id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(u.id),
   ]);
   const cookie = await startSession(env, request, u.id);
@@ -327,12 +358,17 @@ route('POST', '/api/password/reset', null, async ({ env, request, body }) => {
 
 route('POST', '/api/login', null, async ({ env, request, body }) => {
   if (await isBlocked(env, request)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
-  const u = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(String(body.email || '').trim()).first();
+  const email = String(body.email || '').trim().slice(0, 200), key = `login:${email.toLowerCase()}`;
+  if (await keyBlocked(env, key, ACCOUNT_MAX)) return fail(429, 'Příliš mnoho pokusů. Zkuste to za pár minut.');
+  const u = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(email).first();
   const pw = String(body.password || '');
-  if (!u || pw.length > 200 || !(await verifyPassword(pw, u.pass_hash))) {
-    await recordAttempt(env, request);
+  if (!u && !dummyHash) dummyHash = await hashPassword('timing-equaliser');
+  const ok = pw.length <= 200 && (await verifyPassword(pw, u ? u.pass_hash : dummyHash)) && !!u;
+  if (!ok) {
+    await recordAttempt(env, request); await recordKey(env, key);
     return fail(401, 'Špatný e-mail nebo heslo.');
   }
+  if (u.role === 'trainer') await env.DB.prepare('UPDATE users SET weak_pw = ? WHERE id = ?').bind(weakPassword(pw, u.email) || pw.length < 10 ? 1 : 0, u.id).run();
   const cookie = await startSession(env, request, u.id);
   return json({ ok: true, role: u.role }, 200, { 'set-cookie': cookie });
 });
@@ -340,7 +376,7 @@ route('POST', '/api/login', null, async ({ env, request, body }) => {
 route('POST', '/api/logout', null, async ({ env, request }) => {
   const sid = parseCookies(request).sid;
   if (sid) await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(await sha256Hex(sid)).run();
-  return json({ ok: true }, 200, { 'set-cookie': 'sid=; Path=/; Max-Age=0' });
+  return json({ ok: true }, 200, { 'set-cookie': clearSid(request) });
 });
 
 route('GET', '/api/me', null, async ({ user }) => json({ user }));
@@ -352,9 +388,10 @@ route('POST', '/api/me/password', AUTH, async ({ env, request, user, body }) => 
   const min = user.role === 'trainer' ? 10 : 8;
   if (String(body.next || '').length < min) return fail(400, `Nové heslo musí mít alespoň ${min} znaků.`);
   if (String(body.next).length > 200) return fail(400, 'Heslo je příliš dlouhé.');
+  if (weakPassword(body.next, user.email)) return fail(400, WEAK_MSG);
   const keep = await sha256Hex(parseCookies(request).sid || '');
   await env.DB.batch([
-    env.DB.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').bind(await hashPassword(String(body.next)), user.id),
+    env.DB.prepare('UPDATE users SET pass_hash = ?, weak_pw = 0 WHERE id = ?').bind(await hashPassword(String(body.next)), user.id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').bind(user.id, keep),
   ]);
   return json({ ok: true });
@@ -368,7 +405,10 @@ route('POST', '/api/me/email', AUTH, async ({ env, request, user, body }) => {
   if (!/^\S+@\S+\.\S+$/.test(email) || email.length > 200) return fail(400, 'Zadejte platný e-mail.');
   if (await env.DB.prepare('SELECT id FROM users WHERE email = ? AND id != ?').bind(email, user.id).first())
     return fail(409, 'Tento e-mail už používá jiný účet.');
-  await env.DB.prepare('UPDATE users SET email = ? WHERE id = ?').bind(email, user.id).run();
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET email = ? WHERE id = ?').bind(email, user.id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').bind(user.id, await sha256Hex(parseCookies(request).sid || '')),
+  ]);
   if (emailOn(env) && user.role === 'client') {
     await env.DB.prepare('UPDATE users SET email_verified_at = NULL WHERE id = ?').bind(user.id).run();
     try { await sendCode(env, { id: user.id, email }, 'verify'); } catch (e) { console.error('verify mail failed', e); }
@@ -404,7 +444,7 @@ route('POST', '/api/me/delete', AUTH, async ({ env, request, user, body }) => {
   const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
   if (!(await checkCurrent(env, request, body, u))) return fail(400, 'Heslo není správné.');
   await deleteClient(env, user.id);
-  return json({ ok: true }, 200, { 'set-cookie': 'sid=; Path=/; Max-Age=0' });
+  return json({ ok: true }, 200, { 'set-cookie': clearSid(request) });
 });
 
 // the trainer deletes a client (e.g. when the client asks by e-mail)
@@ -431,6 +471,12 @@ route('POST', '/api/bookings', AUTH, async ({ env, user, body }) => {
   const service = await env.DB.prepare('SELECT * FROM services WHERE id = ? AND active = 1').bind(serviceId).first();
   if (!slot || !service) return fail(400, 'Vyberte platný termín a typ tréninku.');
   if (new Date(slot.starts_at) <= new Date()) return fail(400, 'Tento termín už uplynul.');
+  if (user.role === 'client') {
+    const max = Number(env.MAX_UPCOMING || 10);
+    const n = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM bookings b JOIN slots s ON s.id = b.slot_id
+      WHERE b.user_id = ? AND b.status IN ${ACTIVE} AND s.starts_at > ?`).bind(user.id, iso(new Date())).first()).n;
+    if (n >= max) return fail(400, `Najednou můžete mít rezervováno nejvýše ${max} tréninků. Další si rezervujte po absolvování některého z nich.`);
+  }
   try {
     // payment happens at the gym, so a booking is confirmed straight away
     const r = await env.DB.prepare(`INSERT INTO bookings (user_id, slot_id, service_id, amount_cents, status, payment_status)
@@ -526,8 +572,11 @@ route('GET', '/api/admin/services', TRAINER, async ({ env }) =>
 
 route('POST', '/api/admin/services', TRAINER, async ({ env, body }) => {
   const { id, name, description, duration_min, price_cents, active } = body;
-  if (!name || !(Number(price_cents) >= 50)) return fail(400, 'Název a cena (alespoň 0,50) jsou povinné.');
-  const vals = [String(name), description || '', Number(duration_min) || 60, Math.round(Number(price_cents)), active === false ? 0 : 1];
+  const price = Math.round(Number(price_cents)), dur = Math.round(Number(duration_min) || 60);
+  if (!String(name || '').trim() || !(price >= 50)) return fail(400, 'Název a cena (alespoň 0,50) jsou povinné.');
+  if (price > 100000000) return fail(400, 'Cena je příliš vysoká.');
+  if (!(dur >= 5 && dur <= 600)) return fail(400, 'Délka musí být 5 až 600 minut.');
+  const vals = [String(name).trim().slice(0, 100), String(description || '').slice(0, 500), dur, price, active === false ? 0 : 1];
   if (id) await env.DB.prepare('UPDATE services SET name=?, description=?, duration_min=?, price_cents=?, active=? WHERE id=?').bind(...vals, Number(id)).run();
   else await env.DB.prepare('INSERT INTO services (name, description, duration_min, price_cents, active) VALUES (?,?,?,?,?)').bind(...vals).run();
   return json({ ok: true });
@@ -643,9 +692,9 @@ route('PUT', '/api/admin/clients/(\\d+)/plan', TRAINER, async ({ env, params, bo
     title: String(p.title || 'Training plan').slice(0, 120),
     goal: String(p.goal || '').slice(0, 300),
     notes: String(p.notes || '').slice(0, 3000),
-    days: (Array.isArray(p.days) ? p.days : []).slice(0, 14).map((d) => ({
+    days: (Array.isArray(p.days) ? p.days : []).filter((d) => d && typeof d === 'object').slice(0, 14).map((d) => ({
       name: String(d.name || '').slice(0, 80),
-      exercises: (Array.isArray(d.exercises) ? d.exercises : []).slice(0, 30).map((e) => ({
+      exercises: (Array.isArray(d.exercises) ? d.exercises : []).filter((e) => e && typeof e === 'object').slice(0, 30).map((e) => ({
         name: String(e.name || '').slice(0, 100), sets: String(e.sets || '').slice(0, 20), reps: String(e.reps || '').slice(0, 20),
         weight: String(e.weight || '').slice(0, 30), rest: String(e.rest || '').slice(0, 20), notes: String(e.notes || '').slice(0, 300),
       })).filter((e) => e.name),
@@ -687,6 +736,23 @@ function secure(res) {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
 }
 
+// reads the request body but stops (returns null) as soon as it is bigger than max bytes
+async function readBody(request, max) {
+  if (!request.body) return '';
+  const reader = request.body.getReader(), parts = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) { await reader.cancel(); return null; }
+    parts.push(value);
+  }
+  const all = new Uint8Array(size); let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.byteLength; }
+  return new TextDecoder().decode(all);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -696,11 +762,17 @@ export default {
         const asset = request.method === 'GET' || request.method === 'HEAD' ? serveAsset(url.pathname) : null;
         return secure(asset || new Response('Not found', { status: 404 }));
       }
+      let raw = '';
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         // CSRF protection: a changing request must come from this site
         const origin = request.headers.get('origin');
-        if (origin && origin !== url.origin) return secure(fail(403, 'Neplatný požadavek.'));
-        if (Number(request.headers.get('content-length') || 0) > 64 * 1024) return secure(fail(413, 'Požadavek je příliš velký.'));
+        if ((origin && origin !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site') return secure(fail(403, 'Neplatný požadavek.'));
+        // only JSON is accepted (HTML forms on other sites can't send it)
+        const type = request.headers.get('content-type');
+        if (type && !/^application\/json\b/i.test(type)) return secure(fail(415, 'Neplatný požadavek.'));
+        // the real size is checked, not just the declared one
+        raw = await readBody(request, 64 * 1024);
+        if (raw === null) return secure(fail(413, 'Požadavek je příliš velký.'));
       }
       await ensureInit(env);
       for (const r of routes) {
@@ -709,8 +781,11 @@ export default {
         const user = await currentUser(env, request);
         if (r.guard === AUTH && !user) return secure(fail(401, 'Přihlaste se prosím.'));
         if (r.guard === TRAINER && !(user && user.role === 'trainer')) return secure(fail(user ? 403 : 401, user ? 'Pouze pro trenéra.' : 'Přihlaste se prosím.'));
-        const hasBody = request.method === 'POST' || request.method === 'PUT';
-        const body = hasBody ? await request.json().catch(() => ({})) : {};
+        let body = {};
+        if (raw.trim()) {
+          try { body = JSON.parse(raw); } catch { return secure(fail(400, 'Neplatný požadavek.')); }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) body = {};
+        }
         return secure(await r.handler({ env, request, url, user, body, params: m.slice(1) }));
       }
       return secure(fail(404, 'Nenalezeno'));

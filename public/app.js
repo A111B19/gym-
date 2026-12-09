@@ -310,7 +310,10 @@ function passwordCard() {
 }
 function bindPasswordCard() {
   const pw = $('#pw'), em = $('#em');
-  if (pw) onSubmit(pw, async (d) => { await api('/api/me/password', { method: 'POST', body: d }); pw.reset(); toast('Heslo bylo změněno.'); });
+  if (pw) onSubmit(pw, async (d) => {
+    await api('/api/me/password', { method: 'POST', body: d }); pw.reset(); toast('Heslo bylo změněno.');
+    if (ME?.weak_pw) { ME.weak_pw = 0; $('.weak-banner')?.remove(); }
+  });
   if (em) onSubmit(em, async (d) => {
     await api('/api/me/email', { method: 'POST', body: d }); await loadMe(); $('[name=current]', em).value = '';
     if (needsVerify()) { toast('E-mail byl změněn. Potvrďte ho kódem, který jsme vám poslali.'); location.hash = '#/verify'; } else toast('E-mail byl změněn.');
@@ -946,9 +949,12 @@ async function viewMyPlan() {
 }
 
 // ---------- trainer ----------
+const weakBanner = () => (ME?.weak_pw ? `<div class="weak-banner"><b>Vaše heslo je snadné na uhodnutí.</b>
+  Útočník by se s ním mohl dostat ke všem klientským údajům. Změňte ho prosím hned níže v části „Změna hesla“ (aspoň 10 znaků, ideálně tři náhodná slova).</div>` : '');
 async function viewAdmin() {
   const [o, list] = await Promise.all([api('/api/admin/overview'), api('/api/admin/bookings')]);
   app.innerHTML = `
+    ${weakBanner()}
     <div class="page-head"><div><h1>Přehled</h1><p class="muted">Ahoj trenére 👋 tady vidíte, kdo k vám přijde.</p></div>
       <a class="btn" href="#/admin/schedule">Přidat volné termíny</a></div>
     <div class="grid c4">
