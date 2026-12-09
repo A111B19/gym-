@@ -68,6 +68,15 @@ const SCHEMA = [
     id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     amount_cents INTEGER NOT NULL, note TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
   `CREATE INDEX IF NOT EXISTS payments_client ON payments(client_id)`,
+  // indexes so pages stay fast with thousands of clients (each query reads a few rows instead of whole tables)
+  `CREATE INDEX IF NOT EXISTS bookings_user ON bookings(user_id, status)`,
+  `CREATE INDEX IF NOT EXISTS bookings_slot ON bookings(slot_id, status)`,
+  `CREATE INDEX IF NOT EXISTS slots_start ON slots(starts_at)`,
+  `CREATE INDEX IF NOT EXISTS messages_unread ON messages(sender, client_id) WHERE read_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)`,
+  `CREATE INDEX IF NOT EXISTS attempts_ts ON attempts(ts)`,
+  `CREATE INDEX IF NOT EXISTS users_role_name ON users(role, name)`,
+  `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`,
   // one-time e-mail codes (verify e-mail, reset password); only a hash of the code is stored
   `CREATE TABLE IF NOT EXISTS email_codes (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, purpose TEXT NOT NULL CHECK (purpose IN ('verify','reset')),
@@ -75,9 +84,23 @@ const SCHEMA = [
     PRIMARY KEY (user_id, purpose))`,
 ];
 let ready = null;
+// Bump this whenever SCHEMA or the migrations below change; the full set-up then runs once and is skipped afterwards.
+const SCHEMA_VERSION = '4';
 function ensureInit(env) {
   if (!ready) {
     ready = (async () => {
+      let current = null;
+      try { current = (await env.DB.prepare("SELECT v FROM meta WHERE k = 'schema'").first())?.v; } catch { /* first start: no meta table yet */ }
+      if (current !== SCHEMA_VERSION) await migrate(env);
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()),
+        env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(Date.now()),
+      ]);
+    })().catch((e) => { ready = null; throw e; });
+  }
+  return ready;
+}
+async function migrate(env) {
       await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
       // when the client accepted the terms (added later, so add the column to older databases)
       try { await env.DB.prepare('ALTER TABLE users ADD COLUMN terms_accepted_at TEXT').run(); } catch { /* column already exists */ }
@@ -93,8 +116,6 @@ function ensureInit(env) {
         await env.DB.prepare('ALTER TABLE users ADD COLUMN email_verified_at TEXT').run();
         await env.DB.prepare('UPDATE users SET email_verified_at = created_at').run();
       } catch { /* column already exists */ }
-      await env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()).run();
-      await env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(Date.now()).run();
       await env.DB.prepare(
         `INSERT INTO services (name, description, duration_min, price_cents)
          SELECT * FROM (
@@ -107,9 +128,7 @@ function ensureInit(env) {
         await env.DB.prepare("INSERT OR IGNORE INTO users (name, email, pass_hash, role, email_verified_at) VALUES ('Návrh', ?, ?, 'trainer', datetime('now'))")
           .bind(env.TRAINER_EMAIL, await hashPassword(env.TRAINER_PASSWORD)).run();
       }
-    })().catch((e) => { ready = null; throw e; });
-  }
-  return ready;
+      await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema', ?)").bind(SCHEMA_VERSION).run();
 }
 
 // ---------- helpers ----------
@@ -522,10 +541,11 @@ route('GET', '/api/admin/overview', TRAINER, async ({ env }) => {
   const t = iso(new Date());
   const one = async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).first()).n;
   return json({
-    upcoming: await one(`SELECT COUNT(*) n FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.status='confirmed' AND s.starts_at > ?`, t),
+    // "slots s CROSS JOIN bookings" makes the database start from future slots (index) instead of all bookings
+    upcoming: await one(`SELECT COUNT(*) n FROM slots s CROSS JOIN bookings b ON b.slot_id=s.id WHERE b.status='confirmed' AND s.starts_at > ?`, t),
     clients: await one(`SELECT COUNT(*) n FROM users WHERE role='client'`),
     openSlots: await one(`SELECT COUNT(*) n FROM slots s WHERE s.starts_at > ? AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status IN ${ACTIVE})`, t),
-    week: await one(`SELECT COUNT(*) n FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.status='confirmed' AND s.starts_at > ? AND s.starts_at <= ?`, t, iso(Date.now() + 7 * 864e5)),
+    week: await one(`SELECT COUNT(*) n FROM slots s CROSS JOIN bookings b ON b.slot_id=s.id WHERE b.status='confirmed' AND s.starts_at > ? AND s.starts_at <= ?`, t, iso(Date.now() + 7 * 864e5)),
   });
 });
 
@@ -613,13 +633,21 @@ route('POST', '/api/chat', AUTH, async ({ env, user, body }) => {
   if (user.role !== 'client') return fail(400, 'Jen pro klienty.');
   return sendMessage(env, user.id, 'client', body);
 });
-route('GET', '/api/admin/chats', TRAINER, async ({ env }) =>
-  json((await env.DB.prepare(`SELECT u.id, u.name, u.email, u.health_consent_at,
+// Without a search: the 100 most recent conversations. With a search (?q=): matching clients, so a new chat can be started.
+route('GET', '/api/admin/chats', TRAINER, async ({ env, url }) => {
+  const { q, like } = search(url);
+  const cols = `u.id, u.name, u.email, u.health_consent_at,
       (SELECT body FROM messages m WHERE m.client_id = u.id ORDER BY m.id DESC LIMIT 1) AS last_body,
       (SELECT sender FROM messages m WHERE m.client_id = u.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
-      (SELECT MAX(created_at) FROM messages m WHERE m.client_id = u.id) AS last_at,
-      (SELECT COUNT(*) FROM messages m WHERE m.client_id = u.id AND m.sender = 'client' AND m.read_at IS NULL) AS unread
-    FROM users u WHERE u.role = 'client' ORDER BY last_at IS NULL, last_at DESC, u.name`).all()).results));
+      (SELECT created_at FROM messages m WHERE m.client_id = u.id ORDER BY m.id DESC LIMIT 1) AS last_at,
+      (SELECT COUNT(*) FROM messages m WHERE m.client_id = u.id AND m.sender = 'client' AND m.read_at IS NULL) AS unread`;
+  const rows = q
+    ? await env.DB.prepare(`SELECT ${cols} FROM users u WHERE u.role = 'client' AND (u.name LIKE ?1 ESCAPE '\\' OR u.email LIKE ?1 ESCAPE '\\')
+        ORDER BY u.name LIMIT ${LIST_MAX}`).bind(like).all()
+    : await env.DB.prepare(`WITH t AS (SELECT client_id, MAX(id) AS last_id FROM messages GROUP BY client_id ORDER BY last_id DESC LIMIT ${LIST_MAX})
+        SELECT ${cols} FROM t JOIN users u ON u.id = t.client_id ORDER BY t.last_id DESC`).all();
+  return json(rows.results);
+});
 route('GET', '/api/admin/chats/(\\d+)', TRAINER, async ({ env, params }) => {
   const c = await env.DB.prepare("SELECT id, name, email, health_consent_at FROM users WHERE id = ? AND role = 'client'").bind(Number(params[0])).first();
   if (!c) return fail(404, 'Klient nenalezen');
@@ -632,8 +660,17 @@ route('POST', '/api/admin/chats/(\\d+)', TRAINER, async ({ env, params, body }) 
   return sendMessage(env, c.id, 'trainer', body);
 });
 
-route('GET', '/api/admin/clients', TRAINER, async ({ env }) =>
-  json((await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.created_at, u.health_consent_at,
+// lists for the trainer are capped; ?q= searches name and e-mail on the server
+const LIST_MAX = 100;
+function search(url) {
+  const q = String(url.searchParams.get('q') || '').trim().slice(0, 100);
+  return { q, like: `%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%` };
+}
+route('GET', '/api/admin/clients', TRAINER, async ({ env, url }) => {
+  const { q, like } = search(url);
+  const where = `u.role='client'${q ? " AND (u.name LIKE ?2 ESCAPE '\\' OR u.email LIKE ?2 ESCAPE '\\')" : ''}`;
+  const total = (await env.DB.prepare(`SELECT COUNT(*) AS n FROM users u WHERE ${where.replaceAll('?2', '?1')}`).bind(...(q ? [like] : [])).first()).n;
+  const rows = (await env.DB.prepare(`SELECT u.id, u.name, u.email, u.phone, u.created_at, u.health_consent_at,
       (SELECT COUNT(*) FROM bookings b WHERE b.user_id=u.id AND b.status='confirmed') AS sessions,
       (SELECT COUNT(*) FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.user_id=u.id AND b.status='confirmed' AND s.ends_at <= ?1) AS done,
       (SELECT COUNT(*) FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE b.user_id=u.id AND b.status='confirmed' AND s.ends_at > ?1) AS upcoming,
@@ -644,7 +681,23 @@ route('GET', '/api/admin/clients', TRAINER, async ({ env }) =>
       MAX(u.created_at, COALESCE(u.last_login_at, ''),
           COALESCE((SELECT MAX(replace(substr(s.starts_at, 1, 19), 'T', ' ')) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.user_id = u.id), ''),
           COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.client_id = u.id AND m.sender = 'client'), '')) AS last_active
-    FROM users u WHERE u.role='client' ORDER BY u.name`).bind(new Date().toISOString()).all()).results));
+    FROM users u WHERE ${where} ORDER BY u.name LIMIT ${LIST_MAX}`).bind(...[new Date().toISOString(), ...(q ? [like] : [])]).all()).results;
+  return json(rows, 200, { 'x-total-count': String(total) });
+});
+
+// clients with no login, training or message for 3 years (GDPR storage limitation), at most 100 at a time
+route('GET', '/api/admin/clients/inactive', TRAINER, async ({ env }) => {
+  const d = new Date(); d.setFullYear(d.getFullYear() - 3);
+  const cut = d.toISOString().slice(0, 19).replace('T', ' '), cutIso = d.toISOString();
+  return json((await env.DB.prepare(`SELECT u.id, u.name, u.email,
+      MAX(u.created_at, COALESCE(u.last_login_at, ''),
+          COALESCE((SELECT MAX(replace(substr(s.starts_at, 1, 19), 'T', ' ')) FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.user_id = u.id), ''),
+          COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.client_id = u.id AND m.sender = 'client'), '')) AS last_active
+    FROM users u WHERE u.role = 'client' AND u.created_at < ?1 AND COALESCE(u.last_login_at, '') < ?1
+      AND NOT EXISTS (SELECT 1 FROM bookings b JOIN slots s ON s.id = b.slot_id WHERE b.user_id = u.id AND s.starts_at >= ?2)
+      AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.client_id = u.id AND m.sender = 'client' AND m.created_at >= ?1)
+    ORDER BY u.name LIMIT ${LIST_MAX}`).bind(cut, cutIso).all()).results);
+});
 
 // ---------- balance: what a client has had and owes (trainer only) ----------
 async function balanceOf(env, clientId) {

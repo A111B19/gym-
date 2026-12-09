@@ -4,6 +4,10 @@
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-01-01",
   "build": { "command": "npm run build:cf:assets" },
+  // Page files are served by Cloudflare directly as static assets: free and unlimited, they don't count towards
+  // the 100,000 Worker requests a day on the free plan. Only /api/... reaches the Worker. The build puts the minified
+  // files in dist/public; public/_headers adds the security headers.
+  "assets": { "directory": "./dist/public", "html_handling": "auto-trailing-slash", "not_found_handling": "none" },
   "d1_databases": [
     // After `npx wrangler d1 create navrh`, put the printed database_id here.
     { "binding": "DB", "database_name": "navrh", "database_id": "32d075f1-b1ab-4d8c-b10a-04dca2833e28" }

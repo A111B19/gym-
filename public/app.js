@@ -16,6 +16,14 @@ async function api(url, opts = {}) {
   if (!res.ok) { const e = new Error(data.error || 'Něco se nepovedlo'); e.blocked = !!data.blocked; throw e; }
   return data;
 }
+// GET a trainer list; returns [rows, total] (the server sends at most 100 rows)
+async function apiList(url) {
+  const res = await fetch(url);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Něco se nepovedlo');
+  return [data, Number(res.headers.get('x-total-count') || data.length)];
+}
+const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 function toast(msg, err = false) {
   const t = $('#toast');
   t.textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false;
@@ -160,7 +168,7 @@ async function router() {
     if (role === 'trainer' && ME.role !== 'trainer') { location.hash = '#/home'; return; }
     if (role === 'client' && ME.role === 'trainer') { location.hash = '#/admin'; return; }
     window.scrollTo(0, 0);
-    app.onclick = null; app.oninput = null; window.onbeforeunload = null; clearInterval(CHAT_TIMER); window.onresize = null;
+    app.onclick = null; app.oninput = null; window.onbeforeunload = null; clearTimeout(CHAT_TIMER); window.onresize = null;
     try { await fn(...m.slice(1), params); }
     catch (e) { app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
     return;
@@ -447,21 +455,27 @@ function chatScreen({ head, notice, me, load, send }) {
   let lastKey = '';
   const draw = (msgs) => {
     const key = msgs.length + ':' + (msgs.at(-1)?.id || 0) + ':' + msgs.filter((m) => m.read_at).length;
-    if (key === lastKey) return; lastKey = key;
+    if (key === lastKey) return false; lastKey = key;
     const box = $('#msgs'); const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     box.innerHTML = msgs.length ? msgs.map((m) => `<div class="msg ${m.sender === me ? 'mine' : 'theirs'}"><p>${esc(m.body)}</p>
         <small>${msgTime(m)}${m.sender === me && m.read_at ? ' · přečteno' : ''}</small></div>`).join('')
       : '<p class="muted chat-empty">Zatím žádné zprávy. Napište první.</p>';
     if (atBottom || !box.dataset.ready) box.scrollTop = box.scrollHeight;
     box.dataset.ready = '1';
+    return true;
   };
-  const tick = async () => { try { draw(await load()); refreshUnread(); } catch { /* offline: try again later */ } };
-  tick(); CHAT_TIMER = setInterval(() => { if (!document.hidden) tick(); }, 5000);
+  // check every 5 s while messages are coming in, slowing down to every 20 s when nothing changes
+  let delay = 5000;
+  const tick = async () => {
+    if (!document.hidden) { try { delay = draw(await load()) ? 5000 : Math.min(delay * 1.5, 20000); } catch { /* offline: try again later */ } }
+    CHAT_TIMER = setTimeout(tick, delay);
+  };
+  (async () => { try { draw(await load()); refreshUnread(); } catch { /* ignore */ } CHAT_TIMER = setTimeout(tick, delay); })();
   const ta = $('#cf textarea');
   ta.oninput = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 160) + 'px'; };
   ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#cf').requestSubmit(); } };
   onSubmit($('#cf'), async (d) => {
-    const r = await send(d.body); $('#cf').reset(); ta.style.height = 'auto';
+    const r = await send(d.body); $('#cf').reset(); ta.style.height = 'auto'; delay = 5000;
     $('#msgs').dataset.ready = ''; draw(r.messages); ta.focus();
   });
 }
@@ -486,21 +500,22 @@ async function viewChatAdmin(id) {
   });
 }
 async function viewChatList() {
-  const list = await api('/api/admin/chats');
+  let list = await api('/api/admin/chats');
   app.innerHTML = `
-    <div class="page-head"><div><h1>Zprávy</h1><p class="muted">Konverzace s klienty. Nepřečtené jsou nahoře.</p></div>
-      <input id="q" placeholder="Hledat klienty…" style="max-width:280px"></div>
+    <div class="page-head"><div><h1>Zprávy</h1><p class="muted">Poslední konverzace, nepřečtené nahoře. Novou konverzaci začnete vyhledáním klienta.</p></div>
+      <input id="q" placeholder="Hledat jméno nebo e-mail…" style="max-width:280px"></div>
     <div class="card" id="cl"></div>`;
-  const draw = (q = '') => {
-    const rows = list.filter((c) => (c.name + c.email).toLowerCase().includes(q.toLowerCase()))
-      .sort((a, b) => (b.unread > 0) - (a.unread > 0));
+  const draw = () => {
+    const rows = [...list].sort((a, b) => (b.unread > 0) - (a.unread > 0));
     $('#cl').innerHTML = rows.length ? rows.map((c) => `
       <a class="list-item chat-row" href="#/admin/chat/${c.id}"><div><h3>${esc(c.name)}${c.unread ? ` <span class="badge warn">${c.unread} nové</span>` : ''}</h3>
         <span class="muted">${c.last_body ? (c.last_sender === 'trainer' ? 'Vy: ' : '') + esc(c.last_body.slice(0, 90)) : 'Zatím žádné zprávy'}</span></div>
         <span class="muted" style="flex:0 0 auto">${c.last_at ? msgTime({ created_at: c.last_at }) : ''}</span></a>`).join('')
-      : '<div class="empty">Zatím žádní klienti.</div>';
+      : `<div class="empty">${$('#q').value.trim() ? 'Nikoho takového jsme nenašli.' : 'Zatím žádné zprávy. Klienta najdete vyhledáním.'}</div>`;
   };
-  $('#q').oninput = (e) => draw(e.target.value);
+  $('#q').oninput = debounce(async (e) => {
+    try { list = await api('/api/admin/chats?q=' + encodeURIComponent(e.target.value.trim())); draw(); } catch (ex) { toast(ex.message, true); }
+  });
   draw();
   refreshUnread();
 }
@@ -1094,15 +1109,15 @@ async function viewSchedule(keep) {
 }
 
 async function viewClients() {
-  const list = await api('/api/admin/clients');
+  let [list, total] = await apiList('/api/admin/clients');
+  const inactive = await api('/api/admin/clients/inactive');
   app.innerHTML = `
     <div class="page-head"><div><h1>Klienti a plány</h1><p class="muted">Otevřete klienta a napište mu osobní cvičební plán. Uvidí ho ve své aplikaci.</p></div>
-      <input id="q" placeholder="Hledat klienty…" style="max-width:280px"></div>
+      <input id="q" placeholder="Hledat jméno nebo e-mail…" style="max-width:280px"></div>
     <div id="inactive"></div>
+    <p class="muted list-note" id="cnote"></p>
     <div class="card" id="cl"></div>`;
   // GDPR storage limitation: accounts unused for 3 years should be deleted
-  const cutoff = new Date(); cutoff.setFullYear(cutoff.getFullYear() - 3);
-  const inactive = list.filter((c) => c.last_active && new Date(c.last_active.replace(' ', 'T') + 'Z') < cutoff);
   if (inactive.length) $('#inactive').innerHTML = `<div class="card section" style="margin-bottom:24px">
     <h3 style="margin-bottom:6px">Neaktivní déle než 3 roky (${inactive.length})</h3>
     <p class="muted">Tito klienti se 3 roky nepřihlásili ani neměli trénink. Podle zásad ochrany osobních údajů jejich účty smažte. Smazáním zmizí i jejich rezervace a plán.</p>
@@ -1114,8 +1129,9 @@ async function viewClients() {
     try { await api(`/api/admin/clients/${b.dataset.delInactive}`, { method: 'DELETE' }); toast('Klient byl smazán.'); viewClients(); }
     catch (ex) { toast(ex.message, true); }
   };
-  const draw = (q = '') => {
-    const rows = list.filter((c) => (c.name + c.email).toLowerCase().includes(q.toLowerCase()));
+  const draw = () => {
+    const rows = list;
+    $('#cnote').textContent = total > rows.length ? `Zobrazeno ${rows.length} z ${total} klientů. Další najdete vyhledáním.` : '';
     $('#cl').innerHTML = rows.length ? rows.map((c) => `
       <div class="list-item"><div><h3>${esc(c.name)}</h3>
         <span class="muted">${esc(c.email)}${c.phone ? ' · ' + esc(c.phone) : ''}</span>
@@ -1124,9 +1140,11 @@ async function viewClients() {
           <a class="btn ghost sm" href="#/admin/clients/${c.id}/balance">Zůstatek</a>
           ${c.plan_updated ? `<span class="badge ok">Plán aktualizován ${fmtDate(c.plan_updated + 'Z')}</span>` : '<span class="badge warn">Zatím bez plánu</span>'}
           <a class="btn sm" href="#/admin/clients/${c.id}">${c.plan_updated ? 'Upravit plán' : 'Vytvořit plán'}</a></div></div>`).join('')
-      : '<div class="empty">Zatím žádní klienti. Až se někdo zaregistruje, objeví se tady.</div>';
+      : `<div class="empty">${$('#q').value.trim() ? 'Nikoho takového jsme nenašli.' : 'Zatím žádní klienti. Až se někdo zaregistruje, objeví se tady.'}</div>`;
   };
-  $('#q').oninput = (e) => draw(e.target.value);
+  $('#q').oninput = debounce(async (e) => {
+    try { [list, total] = await apiList('/api/admin/clients?q=' + encodeURIComponent(e.target.value.trim())); draw(); } catch (ex) { toast(ex.message, true); }
+  });
   draw();
 }
 
@@ -1285,6 +1303,6 @@ async function loadMe() { ME = (await api('/api/me')).user; }
   await refreshUnread();
   router();
   cookieNotice();
-  setInterval(() => { if (!document.hidden) refreshUnread(); }, 30000);
+  setInterval(() => { if (!document.hidden) refreshUnread(); }, 60000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 })();

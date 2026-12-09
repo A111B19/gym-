@@ -3,8 +3,8 @@
 //   2. bundles cloudflare/worker.js into dist/worker.js (one file, ready to upload)
 // Run:  npm run build:cf
 import { build, transform } from 'esbuild';
-import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
-import { join, extname, relative, sep } from 'node:path';
+import { readdir, readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
+import { join, extname, relative, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -34,6 +34,16 @@ for await (const file of walk(pub)) {
   assets[key] = { type, text };
 }
 await writeFile(join(root, 'cloudflare', 'assets.generated.js'), `export const ASSETS = ${JSON.stringify(assets)};\n`);
+
+// The same minified files go to dist/public, which Cloudflare serves directly as static assets (see wrangler.jsonc),
+// together with public/_headers (security headers for those files).
+const out = join(root, 'dist', 'public');
+for (const [key, a] of Object.entries(assets)) {
+  const file = join(out, ...key.split('/'));
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, a.text !== undefined ? a.text : Buffer.from(a.b64, 'base64'));
+}
+await copyFile(join(pub, '_headers'), join(out, '_headers'));
 
 await mkdir(join(root, 'dist'), { recursive: true });
 await build({

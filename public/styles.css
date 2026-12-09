@@ -504,3 +504,5 @@ input, select, textarea { box-shadow: inset 0 3px 7px rgba(0,0,0,.65); }
 /* trainer: easy password warning */
 .weak-banner { margin: 0 0 18px; padding: 14px 16px; border-radius: 14px; background: rgba(239,68,68,.12); border: 1px solid rgba(239,68,68,.45); color: #fca5a5; line-height: 1.5; }
 .weak-banner b { display: block; color: #fecaca; }
+
+.list-note { margin: 0 0 10px; font-size: 14px; }
