@@ -29,7 +29,15 @@ Settings in `wrangler.jsonc` → `vars`: `CURRENCY` (`usd`, `eur`, `czk`…) and
 
 ## E-mail codes (confirm e-mail, forgotten password)
 Off by default. While off, nobody has to confirm their e-mail and "Zapomenuté heslo?" asks people to contact the trainer.
-To switch it on you need your own domain added to Cloudflare and the Workers Paid plan (Cloudflare Email Service sends to
+
+**With Brevo (no domain needed, free plan):** create a Brevo account, verify your sender address under Senders,
+create an API key (SMTP & API → API keys), then in Cloudflare → Workers & Pages → navrh → Settings → Variables and Secrets add:
+- secret `BREVO_API_KEY` = the Brevo key
+- text variable `EMAIL_FROM` = the verified sender address
+
+If sending ever fails, new clients are not blocked: their account is marked as confirmed and the error is logged.
+
+**With Cloudflare Email Service** you need your own domain added to Cloudflare and the Workers Paid plan (it sends to
 any address only on the paid plan; 3,000 e-mails a month are included). Then:
 
     npx wrangler email sending enable yourdomain.cz

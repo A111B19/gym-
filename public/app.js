@@ -574,7 +574,7 @@ function viewPrivacy() {
     <h2>4. Jak dlouho údaje uchováváme</h2>
     <p>Po dobu existence vašeho účtu. Když účet smažete, okamžitě odstraníme účet, rezervace, cvičební plán i zprávy. Záznamy o neúspěšném přihlášení mažeme po 15 minutách. Účet, který 3 roky nepoužijete (nepřihlásíte se a nemáte žádný trénink), trenér smaže i s rezervacemi a cvičebním plánem.</p>
     <h2>5. Kdo s údaji pracuje</h2>
-    <p>Údaje vidí jen trenér (provozovatel). Aplikace běží na serverech společnosti Cloudflare, Inc., která pro nás jako zpracovatel zajišťuje hosting, databázi a odesílání e-mailů. Cloudflare může údaje zpracovávat i mimo EU; předání je chráněno rámcem EU–USA pro ochranu údajů (Data Privacy Framework) a standardními smluvními doložkami. Jiným osobám údaje nepředáváme, ledaže to vyžaduje zákon.</p>
+    <p>Údaje vidí jen trenér (provozovatel). Aplikace běží na serverech společnosti Cloudflare, Inc., která pro nás jako zpracovatel zajišťuje hosting a databázi. E-maily s kódy odesílá jako zpracovatel služba Brevo (Sendinblue SAS, Francie); dostane jen vaši e-mailovou adresu a text e-mailu. Cloudflare může údaje zpracovávat i mimo EU; předání je chráněno rámcem EU–USA pro ochranu údajů (Data Privacy Framework) a standardními smluvními doložkami. Jiným osobám údaje nepředáváme, ledaže to vyžaduje zákon.</p>
     <h2>6. Vaše práva</h2>
     <ul>
       <li><b>Přístup a přenositelnost:</b> v aplikaci v části Účet použijte „Stáhnout moje data“.</li>

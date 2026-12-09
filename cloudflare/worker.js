@@ -252,9 +252,24 @@ const ACTIVE = `('pending','confirmed')`;
 // ---------- route handlers ----------
 const routes = [];
 // ---------- e-mail codes ----------
-// E-mail is switched on only when the Cloudflare Email Service binding (EMAIL) and a sender address (EMAIL_FROM) exist.
+// E-mail is switched on when there is a sender address (EMAIL_FROM) and a way to send:
+//   - Brevo: secret BREVO_API_KEY (EMAIL_FROM must be a sender verified in Brevo), or
+//   - Cloudflare Email Service: the EMAIL binding (needs your own domain on Cloudflare).
 // Without them, nothing needs verifying and password reset tells people to contact the trainer.
-const emailOn = (env) => !!(env.EMAIL && env.EMAIL_FROM);
+const emailOn = (env) => !!(env.EMAIL_FROM && (env.BREVO_API_KEY || env.EMAIL));
+async function sendMail(env, { to, subject, html, text }) {
+  if (env.BREVO_API_KEY) {
+    // BREVO_API_URL only exists for local tests (a fake Brevo); normally the real API is used
+    const res = await fetch(env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': env.BREVO_API_KEY, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ sender: { name: 'Návrh', email: env.EMAIL_FROM }, to: [{ email: to }], subject, htmlContent: html }),
+    });
+    if (!res.ok) throw new Error(`Brevo ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    return;
+  }
+  await env.EMAIL.send({ from: { email: env.EMAIL_FROM, name: 'Návrh' }, to, subject, text, html });
+}
 const CODE_TTL = 15 * 60 * 1000, CODE_TRIES = 5, CODE_COOLDOWN = 60 * 1000;
 function sixDigits() {
   const a = new Uint32Array(1);
@@ -279,7 +294,7 @@ async function sendCode(env, user, purpose) {
     <p>Dobrý den,</p><p>${t.intro}</p>
     <p style="font-size:30px;font-weight:700;letter-spacing:6px;margin:18px 0">${code}</p>
     <p>Kód platí 15 minut. Pokud jste o něj nežádali, tento e-mail ignorujte.</p><p>Návrh</p></div>`;
-  await env.EMAIL.send({ from: { email: env.EMAIL_FROM, name: 'Návrh' }, to: user.email, subject: `${t.subject}: ${code}`, text, html });
+  await sendMail(env, { to: user.email, subject: `${t.subject}: ${code}`, text, html });
   return true;
 }
 // checks a code; wrong codes count, and after 5 wrong tries the code stops working
@@ -323,7 +338,12 @@ route('POST', '/api/register', null, async ({ env, request, body }) => {
   const cookie = await startSession(env, request, r.meta.last_row_id);
   if (emailOn(env)) {
     await env.DB.prepare('UPDATE users SET email_verified_at = NULL WHERE id = ?').bind(r.meta.last_row_id).run();
-    try { await sendCode(env, { id: r.meta.last_row_id, email: String(email).trim() }, 'verify'); } catch (e) { console.error('verify mail failed', e); }
+    try { await sendCode(env, { id: r.meta.last_row_id, email: String(email).trim() }, 'verify'); }
+    catch (e) {
+      // sending failed (e.g. wrong key): don't block the new client from booking because of our e-mail problem
+      console.error('verify mail failed', e);
+      await env.DB.prepare("UPDATE users SET email_verified_at = datetime('now') WHERE id = ?").bind(r.meta.last_row_id).run();
+    }
   } else {
     await env.DB.prepare("UPDATE users SET email_verified_at = datetime('now') WHERE id = ?").bind(r.meta.last_row_id).run();
   }
@@ -430,7 +450,11 @@ route('POST', '/api/me/email', AUTH, async ({ env, request, user, body }) => {
   ]);
   if (emailOn(env) && user.role === 'client') {
     await env.DB.prepare('UPDATE users SET email_verified_at = NULL WHERE id = ?').bind(user.id).run();
-    try { await sendCode(env, { id: user.id, email }, 'verify'); } catch (e) { console.error('verify mail failed', e); }
+    try { await sendCode(env, { id: user.id, email }, 'verify'); }
+    catch (e) {
+      console.error('verify mail failed', e);
+      await env.DB.prepare("UPDATE users SET email_verified_at = datetime('now') WHERE id = ?").bind(user.id).run();
+    }
   }
   return json({ ok: true });
 });
